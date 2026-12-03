@@ -46,9 +46,12 @@ export const SEED_BOOKS: Book[] = [
   })),
 ];
 
-export const SEED_LOANS: Loan[] = Array.from({ length: 36 }, (_, i) => {
+export const SEED_LOANS: Loan[] = Array.from({ length: 40 }, (_, i) => {
   const day = String(26 - (i % 25)).padStart(2, '0');
-  const status = i < 12 ? (['Đã trả', 'Từ chối mượn', 'Đã hủy'] as const)[i % 3] : i < 18 ? (['Chờ duyệt mượn', 'Đang mượn', 'Chờ duyệt trả'] as const)[i % 3] : (['Đã trả', 'Từ chối mượn', 'Đã hủy'] as const)[i % 3];
+  const overdueCase = i >= 36;
+  const status = overdueCase
+    ? (i % 2 === 0 ? 'Đang mượn' : 'Chờ duyệt trả')
+    : i < 12 ? (['Đã trả', 'Từ chối mượn', 'Đã hủy'] as const)[i % 3] : i < 18 ? (['Chờ duyệt mượn', 'Đang mượn', 'Chờ duyệt trả'] as const)[i % 3] : (['Đã trả', 'Từ chối mượn', 'Đã hủy'] as const)[i % 3];
   const userId = i < 12 ? 'U1' : `U${5 + ((i - 12) % 15)}`;
   return {
     id: `G${200 + i}`,
@@ -56,10 +59,10 @@ export const SEED_LOANS: Loan[] = Array.from({ length: 36 }, (_, i) => {
     bookId: `B${(i % 5) + 1}`,
     bookTitle: ['Cơ sở dữ liệu', 'Lập trình C', 'Mạng máy tính', 'Toán rời rạc', 'Sách thử xóa'][i % 5],
     bookLocation: `Kệ ${String.fromCharCode(65 + (i % 5))}1 - Ngăn ${String(i + 1).padStart(2, '0')}`,
-    requestedAt: `2026-11-${day}T09:00:00`,
-    borrowDate: status === 'Chờ duyệt mượn' ? null : `2026-11-${day}`,
-    dueDate: status === 'Chờ duyệt mượn' ? null : `2026-12-${String(1 + (i % 20)).padStart(2, '0')}`,
-    returnRequestedAt: status === 'Chờ duyệt trả' ? `2026-11-${day}T10:00:00` : null,
+    requestedAt: overdueCase ? `2026-11-${i === 36 ? '12' : '18'}T09:00:00` : `2026-11-${day}T09:00:00`,
+    borrowDate: status === 'Chờ duyệt mượn' ? null : overdueCase ? `2026-11-${i === 36 ? '12' : '18'}` : `2026-11-${day}`,
+    dueDate: status === 'Chờ duyệt mượn' ? null : overdueCase ? (i === 36 ? '2026-11-30' : '2026-11-23') : `2026-12-${String(1 + (i % 20)).padStart(2, '0')}`,
+    returnRequestedAt: status === 'Chờ duyệt trả' ? overdueCase ? '2026-11-25T10:00:00' : `2026-11-${day}T10:00:00` : null,
     returnedAt: status === 'Đã trả' ? `2026-11-${String(Math.min(28, 1 + Number(day))).padStart(2, '0')}T10:00:00` : null,
     status,
     ...(status === 'Đã trả' || status === 'Đang mượn' || status === 'Chờ duyệt trả' ? { approvedBy: 'Nguyễn Thị Hoa' } : {}),
