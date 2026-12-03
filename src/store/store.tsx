@@ -3,7 +3,7 @@ import type { Book, LogEntry, Loan, Notification, Role, User, AccountStatus, Bor
 import { OPEN_LOAN_STATUSES, ROLE_LABEL } from '../types';
 import { SEED_BOOKS, SEED_LOANS, SEED_LOGS, SEED_NOTIFICATIONS, SEED_USERS } from '../data/seed';
 import { addDays, diffDays, nextWorkday, todayISO } from '../lib/date';
-import { validatePassword, validateReason } from '../lib/validation';
+import { validateCCCD, validatePassword, validateReason } from '../lib/validation';
 
 const KEY = 'clib-demo-v1';
 
@@ -115,7 +115,7 @@ interface Ctx {
   registerAccount: (data: Omit<User, 'id' | 'status' | 'createdAt' | 'consentAt' | 'avatar' | 'password'> & { password: string; avatar: string | null }) => Result & { id?: string };
   approveAccount: (userId: string) => Result;
   rejectAccount: (userId: string, reason: string) => Result;
-  resubmitAccount: (userId: string, patch: Partial<Pick<User, 'avatar' | 'className' | 'dept' | 'birthYear' | 'phone'>>) => Result;
+  resubmitAccount: (userId: string, patch: Partial<Pick<User, 'avatar' | 'className' | 'dept' | 'birthYear' | 'phone' | 'cccd'>>) => Result;
   setAccountLock: (userId: string, locked: boolean) => Result;
   changePassword: (oldPw: string, newPw: string) => Result;
   adminSetPassword: (userId: string, newPw: string) => Result;
@@ -274,6 +274,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       commit((st) => {
         const u = st.users.find((x) => x.id === userId);
         if (!u || u.status !== 'Bị từ chối') return { error: 'Chỉ hồ sơ bị từ chối mới được gửi lại.' };
+        const nextCccd = patch.cccd ?? u.cccd;
+        const cccdError = validateCCCD(nextCccd);
+        if (cccdError) return { error: cccdError };
+        if (st.users.some((x) => x.id !== userId && x.cccd === nextCccd))
+          return { error: 'Số CCCD đã được đăng ký bởi tài khoản khác.' };
         let n = updateUser(st, userId, { ...patch, status: 'Chờ duyệt', rejectReason: undefined });
         n = notify(n, idsWithRole(n, 'PHT'), `Hồ sơ gửi lại để duyệt: ${u.name}`, 'approvals'); // TB-01
         return n;
