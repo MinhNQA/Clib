@@ -1,0 +1,81 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { authenticate } from '../../middleware/authenticate.js';
+import { authorize } from '../../middleware/authorize.js';
+import { validate } from '../../middleware/validate.js';
+import { loansController } from './loans.controller.js';
+
+export const loansRouter = Router();
+
+const BORROWER_ROLES = ['HSSV', 'CB', 'NV', 'GV'];
+
+const createLoanSchema = z.object({
+  body: z.object({
+    bookId: z.string().min(1),
+  }),
+});
+
+const reasonSchema = z.object({
+  body: z.object({
+    reason: z.string().min(1),
+  }),
+});
+
+loansRouter.post(
+  '/loans',
+  authenticate,
+  authorize(...BORROWER_ROLES),
+  validate(createLoanSchema),
+  loansController.create
+);
+loansRouter.get(
+  '/loans/me',
+  authenticate,
+  authorize(...BORROWER_ROLES),
+  loansController.listMe
+);
+loansRouter.post(
+  '/loans/:id/cancel',
+  authenticate,
+  authorize(...BORROWER_ROLES),
+  loansController.cancel
+);
+loansRouter.post(
+  '/loans/:id/return-request',
+  authenticate,
+  authorize(...BORROWER_ROLES),
+  loansController.requestReturn
+);
+
+loansRouter.get(
+  '/staff/loans',
+  authenticate,
+  authorize('TT'),
+  loansController.listStaff
+);
+loansRouter.post(
+  '/staff/loans/:id/approve',
+  authenticate,
+  authorize('TT'),
+  loansController.approveBorrow
+);
+loansRouter.post(
+  '/staff/loans/:id/reject',
+  authenticate,
+  authorize('TT'),
+  validate(reasonSchema),
+  loansController.rejectBorrow
+);
+loansRouter.post(
+  '/staff/loans/:id/return/approve',
+  authenticate,
+  authorize('TT'),
+  loansController.approveReturn
+);
+loansRouter.post(
+  '/staff/loans/:id/return/reject',
+  authenticate,
+  authorize('TT'),
+  validate(reasonSchema),
+  loansController.rejectReturn
+);

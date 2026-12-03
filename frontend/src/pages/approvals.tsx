@@ -1,0 +1,409 @@
+import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useStore, isOverdue, lateDays, userOpenLoans } from '../store/store';
+import type { Loan, User } from '../types';
+import { BORROWER_ROLES, OPEN_LOAN_STATUSES, ROLE_LABEL } from '../types';
+import { Badge, Button, Dialog, Empty, PAGE_SIZE, PageHeader, Pager, ReasonInput, Tabs } from '../components/ui';
+import { useToast } from '../components/shell';
+import { fmtDate } from '../lib/date';
+import { normalize } from '../lib/text';
+import { validateReason } from '../lib/validation';
+
+type TabKey = 'borrow' | 'return' | 'overdue' | 'history';
+
+// ---------- Phê duyệt mượn trả (SCR-22 / SCR-22a) — Thủ thư ----------
+export function ApprovalsPage() {
+  const { state, approveLoan, rejectLoan, approveReturn, rejectReturn } = useStore();
+  const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const tab = (params.get('tab') as TabKey) || 'borrow';
+  const setTab = (t: TabKey) => { setParams(t === 'borrow' ? {} : { tab: t }); setPage(1); setSel(new Set()); };
+
+  const [q, setQ] = useState('');
+  const [role, setRole] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useState<Loan | null>(null);
+  const [mode, setMode] = useState<'view' | 'reject'>('view');
+  const [reason, setReason] = useState('');
+  const [bulkOpen, setBulkOpen] = useState(false);
+
+  const userOf = (uid: string) => state.users.find((u) => u.id === uid);
+  const isBorrowTab = tab === 'borrow';
+  const isReturnTab = tab === 'return';
+
+  const base = useMemo(() => {
+    const nq = normalize(q);
+    return state.loans.filter((l) => {
+      const u = userOf(l.userId);
+      if (!u) return false;
+      if (nq && !normalize(u.name).includes(nq)) return false;
+      if (role && u.role !== role) return false;
+      const d = (l.requestedAt ?? '').slice(0, 10);
+      if (from && d < from) return false;
+      if (to && d > to) return false;
+      return true;
+    });
+  }, [state.loans, state.users, q, role, from, to]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const rows = useMemo(() => {
+    if (tab === 'borrow') return base.filter((l) => l.status === 'Chờ duyệt mượn').sort((a, b) => (a.requestedAt > b.requestedAt ? 1 : -1));
+    if (tab === 'return') return base.filter((l) => l.status === 'Chờ duyệt trả').sort((a, b) => (a.returnRequestedAt! > b.returnRequestedAt! ? 1 : -1));
+    if (tab === 'overdue') return base.filter((l) => isOverdue(state, l)).sort((a, b) => lateDays(state, b) - lateDays(state, a));
+    return base.filter((l) => !OPEN_LOAN_STATUSES.includes(l.status) || l.status === 'Đã trả' || l.status === 'Từ chối mượn' || l.status === 'Đã hủy').sort((a, b) => (a.requestedAt < b.requestedAt ? 1 : -1));
+  }, [base, tab, state]);
+
+  const counts = {
+    borrow: state.loans.filter((l) => l.status === 'Chờ duyệt mượn').length,
+    return: state.loans.filter((l) => l.status === 'Chờ duyệt trả').length,
+    overdue: state.loans.filter((l) => isOverdue(state, l)).length,
+  };
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const approve = async (l: Loan) => {
+    const r = l.status === 'Chờ duyệt trả' ? await approveReturn(l.id) : await approveLoan(l.id);
+    toast(r.ok ? (l.status === 'Chờ duyệt trả' ? 'Đã xác nhận trả sách' : 'Đã duyệt mượn sách') : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
+    if (r.ok) setOpen(null);
+  };
+
+  const doReject = async () => {
+    if (!open) return;
+    const err = validateReason(reason);
+    if (err) return toast(err, 'error');
+    const r = open.status === 'Chờ duyệt trả' ? await rejectReturn(open.id, reason) : await rejectLoan(open.id, reason);
+    toast(r.ok ? 'Đã từ chối, người mượn sẽ được thông báo' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
+    if (r.ok) { setOpen(null); setReason(''); setMode('view'); }
+  };
+
+  const bulkApprove = async () => {
+    let n = 0;
+    for (const id of sel) {
+      const l = state.loans.find((x) => x.id === id);
+      if (!l) continue;
+      const r = l.status === 'Chờ duyệt trả' ? await approveReturn(id) : await approveLoan(id);
+      if (r.ok) n++;
+    }
+    setSel(new Set());
+    setBulkOpen(false);
+    toast(`Đã phê duyệt ${n} yêu cầu`, 'ok');
+  };
+
+  const toggle = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const allOn = slice.length > 0 && slice.every((l) => sel.has(l.id));
+
+  const showCheck = isBorrowTab || isReturnTab;
+
+  return (
+    <>
+      <PageHeader
+        title="Phê duyệt mượn trả"
+        actions={showCheck && (
+          <Button disabled={sel.size === 0} onClick={() => setBulkOpen(true)}>✓ Phê duyệt đã chọn ({sel.size})</Button>
+        )}
+      />
+      <Tabs<TabKey>
+        value={tab}
+        onChange={setTab}
+        items={[
+          { key: 'borrow', label: 'Chờ duyệt mượn', count: counts.borrow },
+          { key: 'return', label: 'Chờ duyệt trả', count: counts.return },
+          { key: 'overdue', label: 'Quá hạn', count: counts.overdue },
+          { key: 'history', label: 'Lịch sử' },
+        ]}
+      />
+      <div className="card toolbar">
+        <input className="search" placeholder="Tên người mượn…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <select value={role} onChange={(e) => { setRole(e.target.value); setPage(1); }}>
+          <option value="">Vai trò: Tất cả</option>
+          {BORROWER_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+        </select>
+        <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} aria-label="Từ ngày" />
+        <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} aria-label="Đến ngày" />
+      </div>
+
+      <div className="card">
+        {rows.length === 0 ? (
+          <Empty title="Không có mục nào" hint="Danh sách đang trống cho bộ lọc hiện tại." />
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  {showCheck && <th><input type="checkbox" style={{ width: 'auto' }} checked={allOn} onChange={() => setSel(allOn ? new Set() : new Set(slice.map((l) => l.id)))} aria-label="Chọn tất cả" /></th>}
+                  <th>Người mượn</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th><th>Tên sách</th><th>Vị trí</th>
+                  <th>Ngày mượn</th><th>Hạn trả</th><th>Ngày yêu cầu</th><th>Ngày trễ</th><th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {slice.map((l) => {
+                  const u = userOf(l.userId)!;
+                  const late = lateDays(state, l);
+                  return (
+                    <tr key={l.id} className="row-click" onClick={() => { setOpen(l); setMode('view'); setReason(''); }}>
+                      {showCheck && (
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input type="checkbox" style={{ width: 'auto' }} checked={sel.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Chọn ${u.name}`} />
+                        </td>
+                      )}
+                      <td>{u.name}</td>
+                      <td><Badge>{ROLE_LABEL[u.role]}</Badge></td>
+                      <td>{u.role === 'HSSV' ? u.className : u.dept}</td>
+                      <td>{u.phone}</td>
+                      <td>{l.bookTitle}</td>
+                      <td>{l.bookLocation}</td>
+                      <td>{fmtDate(l.borrowDate ?? l.requestedAt.slice(0, 10))}</td>
+                      <td>{fmtDate(l.dueDate)}</td>
+                      <td>{fmtDate((l.returnRequestedAt ?? l.requestedAt).slice(0, 10))}</td>
+                      <td>{late > 0 ? <span className="warn-text">{late} ngày</span> : '—'}</td>
+                      <td className="actions" onClick={(e) => e.stopPropagation()}>
+                        {isBorrowTab || isReturnTab ? (
+                          <>
+                            <Button className="btn-sm" onClick={() => approve(l)}>✓ Xác nhận</Button>{' '}
+                            <Button variant="outline" className="btn-sm" onClick={() => { setOpen(l); setMode('reject'); setReason(''); }}>✕ Từ chối</Button>
+                          </>
+                        ) : tab === 'overdue' ? (
+                          <span className="muted">Liên hệ người mượn</span>
+                        ) : (
+                          <Badge>{l.status}</Badge>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <Pager page={page} pages={pages} onChange={setPage} />
+      </div>
+
+      {/* SCR-22a: chi tiết */}
+      <Dialog
+        open={!!open}
+        title={mode === 'reject' ? 'Từ chối yêu cầu' : 'Chi tiết yêu cầu'}
+        onClose={() => setOpen(null)}
+        footer={open && (
+          mode === 'reject' ? (
+            <>
+              <Button variant="outline" onClick={() => setMode('view')}>Quay lại</Button>
+              <Button variant="danger" disabled={validateReason(reason) !== null} onClick={doReject}>Gửi từ chối</Button>
+            </>
+          ) : isBorrowTab || isReturnTab ? (
+            <>
+              <Button variant="outline" onClick={() => { setMode('reject'); setReason(''); }}>✕ Từ chối</Button>
+              <Button onClick={() => approve(open)}>✓ Xác nhận</Button>
+            </>
+          ) : (
+            <Button variant="outline" onClick={() => setOpen(null)}>Đóng</Button>
+          )
+        )}
+      >
+        {open && userOf(open.userId) && (
+          <>
+            <dl className="detail-grid">
+              <dt>Người mượn</dt><dd>{userOf(open.userId)!.name}</dd>
+              <dt>Vai trò</dt><dd>{ROLE_LABEL[userOf(open.userId)!.role]}</dd>
+              <dt>Lớp/Khoa</dt><dd>{userOf(open.userId)!.role === 'HSSV' ? userOf(open.userId)!.className : userOf(open.userId)!.dept}</dd>
+              <dt>SĐT</dt><dd>{userOf(open.userId)!.phone}</dd>
+              <dt>Tên sách</dt><dd>{open.bookTitle}</dd>
+              <dt>Vị trí</dt><dd>{open.bookLocation}</dd>
+              <dt>Ngày mượn</dt><dd>{fmtDate(open.borrowDate)}</dd>
+              <dt>Hạn trả</dt><dd>{fmtDate(open.dueDate)}</dd>
+              <dt>Ngày yêu cầu</dt><dd>{fmtDate((open.returnRequestedAt ?? open.requestedAt).slice(0, 10))}</dd>
+              <dt>Đang giữ</dt><dd>{userOpenLoans(state, open.userId).length} quyển</dd>
+            </dl>
+            {mode === 'reject' && <ReasonInput value={reason} onChange={setReason} label="Lý do từ chối" />}
+          </>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={bulkOpen}
+        title="Phê duyệt các mục đã chọn?"
+        onClose={() => setBulkOpen(false)}
+        footer={<>
+          <Button variant="outline" onClick={() => setBulkOpen(false)}>Hủy</Button>
+          <Button onClick={bulkApprove}>Xác nhận ({sel.size})</Button>
+        </>}
+      >
+        <p>Các yêu cầu được chọn sẽ được xử lý và người mượn sẽ nhận thông báo.</p>
+      </Dialog>
+    </>
+  );
+}
+
+// ---------- Thành viên (SCR-23 chỉ xem / SCR-31 Phó hiệu trưởng duyệt) ----------
+export function MembersPage({ canApprove }: { canApprove: boolean }) {
+  const { state, approveAccount, rejectAccount } = useStore();
+  const toast = useToast();
+  const [tab, setTab] = useState<'Chờ duyệt' | 'Đã duyệt' | 'Bị từ chối' | 'all'>(canApprove ? 'Chờ duyệt' : 'all');
+  const [q, setQ] = useState('');
+  const [role, setRole] = useState('');
+  const [status, setStatus] = useState('');
+  const [page, setPage] = useState(1);
+  const [pick, setPick] = useState<User | null>(null);
+  const [zoom, setZoom] = useState(false);
+  const [mode, setMode] = useState<'view' | 'reject'>('view');
+  const [reason, setReason] = useState('');
+  const [confirmApprove, setConfirmApprove] = useState(false);
+
+  const members = state.users.filter((u) => u.role !== 'AD' && u.role !== 'PHT' && u.role !== 'TT');
+  const rows = members.filter((u) => {
+    if (canApprove && tab !== 'all') {
+      if (u.status !== tab) return false;
+    }
+    if (!canApprove && status && u.status !== status) return false;
+    if (role && u.role !== role) return false;
+    if (q && !normalize(u.name).includes(normalize(q))) return false;
+    return true;
+  });
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const cnt = (s: User['status']) => members.filter((u) => u.status === s).length;
+
+  const maskCCCD = (c: string) => `•••••••${c.slice(-4)}`;
+  const borrowCount = (u: User) => userOpenLoans(state, u.id).length;
+
+  const doApprove = async () => {
+    if (!pick) return;
+    const r = await approveAccount(pick.id);
+    setConfirmApprove(false);
+    toast(r.ok ? 'Đã duyệt tài khoản' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
+    if (r.ok) setPick(null);
+  };
+  const doReject = async () => {
+    if (!pick) return;
+    const r = await rejectAccount(pick.id, reason);
+    toast(r.ok ? 'Đã từ chối, người đăng ký sẽ được thông báo' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
+    if (r.ok) { setPick(null); setReason(''); setMode('view'); }
+  };
+
+  return (
+    <>
+      <PageHeader title={canApprove ? 'Quản lý thành viên' : 'Thành viên'} />
+      {canApprove && (
+        <Tabs
+          value={tab as 'Chờ duyệt'}
+          onChange={(k) => { setTab(k); setPage(1); }}
+          items={[
+            { key: 'Chờ duyệt', label: 'Chờ duyệt', count: cnt('Chờ duyệt') },
+            { key: 'Đã duyệt', label: 'Đã duyệt', count: cnt('Đã duyệt') },
+            { key: 'Bị từ chối', label: 'Bị từ chối', count: cnt('Bị từ chối') },
+          ]}
+        />
+      )}
+      <div className="card toolbar">
+        <input className="search" placeholder="Tìm theo họ tên…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <select value={role} onChange={(e) => { setRole(e.target.value); setPage(1); }}>
+          <option value="">Vai trò: Tất cả</option>
+          {BORROWER_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+        </select>
+        {!canApprove && (
+          <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+            <option value="">Trạng thái: Tất cả</option>
+            <option>Chờ duyệt</option><option>Đã duyệt</option><option>Bị từ chối</option><option>Bị khóa</option>
+          </select>
+        )}
+      </div>
+      <div className="card">
+        {rows.length === 0 ? <Empty title="Không có thành viên nào" /> : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Họ tên</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th>
+                  <th>Trạng thái</th><th>Ngày đăng ký</th>
+                  {!canApprove && <th className="num">Số sách đang mượn</th>}
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {slice.map((u) => (
+                  <tr key={u.id} className="row-click" onClick={() => { setPick(u); setMode('view'); setReason(''); }}>
+                    <td>
+                      {u.avatar ? <img className="thumb" src={u.avatar} alt="" /> : <span className="thumb" aria-hidden />}{' '}
+                      {u.name}
+                    </td>
+                    <td><Badge>{ROLE_LABEL[u.role]}</Badge></td>
+                    <td>{u.role === 'HSSV' ? u.className : u.dept}</td>
+                    <td>{u.phone}</td>
+                    <td><Badge>{u.status}</Badge></td>
+                    <td>{fmtDate(u.createdAt.slice(0, 10))}</td>
+                    {!canApprove && <td className="num">{borrowCount(u)}</td>}
+                    <td className="actions"><Button variant="outline" className="btn-sm">👁 Xem hồ sơ</Button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <Pager page={page} pages={pages} onChange={setPage} />
+      </div>
+
+      <Dialog
+        open={!!pick}
+        title="Chi tiết hồ sơ"
+        onClose={() => setPick(null)}
+        footer={pick && canApprove && pick.status === 'Chờ duyệt' ? (
+          mode === 'reject' ? (
+            <>
+              <Button variant="outline" onClick={() => setMode('view')}>Quay lại</Button>
+              <Button variant="danger" disabled={!!validateReason(reason)} onClick={doReject}>Gửi từ chối</Button>
+            </>
+          ) : (
+            <>
+              <Button variant="outline" onClick={() => { setMode('reject'); setReason(''); }}>✕ Từ chối</Button>
+              <Button onClick={() => setConfirmApprove(true)}>✓ Duyệt</Button>
+            </>
+          )
+        ) : (
+          <Button variant="outline" onClick={() => setPick(null)}>Đóng</Button>
+        )}
+      >
+        {pick && (
+          <>
+            <div className="avatar-pick">
+              {pick.avatar ? (
+                <button className="link" onClick={() => setZoom(true)} aria-label="Phóng to ảnh">
+                  <img src={pick.avatar} alt={`Ảnh của ${pick.name}`} />
+                </button>
+              ) : <span className="thumb" style={{ width: 72, height: 72 }} />}
+              <div>
+                <strong>{pick.name}</strong>
+                <div className="muted">{ROLE_LABEL[pick.role]} · <Badge>{pick.status}</Badge></div>
+              </div>
+            </div>
+            <dl className="detail-grid">
+              <dt>{pick.role === 'HSSV' ? 'Lớp' : 'Khoa'}</dt><dd>{pick.role === 'HSSV' ? pick.className : pick.dept}</dd>
+              {pick.role === 'HSSV' && <><dt>Năm sinh</dt><dd>{pick.birthYear}</dd></>}
+              <dt>SĐT</dt><dd>{pick.phone}</dd>
+              <dt>Số CCCD</dt><dd>{canApprove ? pick.cccd : maskCCCD(pick.cccd)}</dd>
+              <dt>Ngày đăng ký</dt><dd>{fmtDate(pick.createdAt.slice(0, 10))}</dd>
+              {pick.rejectReason && <><dt>Lý do từ chối</dt><dd>{pick.rejectReason}</dd></>}
+            </dl>
+            {mode === 'reject' && <ReasonInput value={reason} onChange={setReason} label="Lý do từ chối" />}
+          </>
+        )}
+      </Dialog>
+
+      <Dialog open={zoom} title="Ảnh chân dung" onClose={() => setZoom(false)} footer={<Button variant="outline" onClick={() => setZoom(false)}>Đóng</Button>}>
+        {pick?.avatar && <img src={pick.avatar} alt="" style={{ width: '100%', borderRadius: 10 }} />}
+      </Dialog>
+
+      <Dialog
+        open={confirmApprove}
+        title="Xác nhận duyệt tài khoản?"
+        onClose={() => setConfirmApprove(false)}
+        footer={<>
+          <Button variant="outline" onClick={() => setConfirmApprove(false)}>Hủy</Button>
+          <Button onClick={doApprove}>Xác nhận duyệt</Button>
+        </>}
+      >
+        <p>Tài khoản sẽ được mở chức năng mượn/trả và nhận thông báo.</p>
+      </Dialog>
+    </>
+  );
+}

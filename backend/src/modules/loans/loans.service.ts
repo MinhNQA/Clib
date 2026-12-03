@@ -1,0 +1,361 @@
+import mongoose from 'mongoose';
+import { LoanModel, LoanStatus, OPEN_LOAN_STATUSES } from './loan.model.js';
+import { BookModel } from '../catalog/book.model.js';
+import { UserModel } from '../accounts/user.model.js';
+import { Errors } from '../../shared/errors.js';
+import { auditService } from '../audit/audit.service.js';
+import { notificationService } from '../notifications/notification.service.js';
+
+function computeDueDate(from: Date): Date {
+  const due = new Date(from.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const day = due.getUTCDay();
+  if (day === 6) {
+    due.setUTCDate(due.getUTCDate() + 2);
+  } else if (day === 0) {
+    due.setUTCDate(due.getUTCDate() + 1);
+  }
+  return due;
+}
+
+export const loansService = {
+  async createRequest(borrowerId: string, bookId: string) {
+    const user = await UserModel.findById(borrowerId);
+    if (!user) throw Errors.notFound('User');
+    if (user.status !== 'APPROVED' || user.isLocked) {
+      throw Errors.conflict(
+        'BORROWER_INELIGIBLE',
+        'Only approved and unlocked borrowers can request loans'
+      );
+    }
+
+    const book = await BookModel.findOne({ _id: bookId, active: true });
+    if (!book) throw Errors.notFound('Book');
+
+    const session = await mongoose.startSession();
+    try {
+      let createdLoan: any;
+      await session.withTransaction(async () => {
+        const openLoans = await LoanModel.find({
+          borrowerId,
+          status: { $in: OPEN_LOAN_STATUSES },
+        }).session(session);
+
+        if (openLoans.length >= 2) {
+          throw Errors.conflict(
+            'LOAN_LIMIT_REACHED',
+            'Maximum of two open loans per borrower'
+          );
+        }
+
+        const now = new Date();
+        const hasOverdue = openLoans.some(
+          (l) => l.status === 'BORROWED' && l.dueAt && l.dueAt < now
+        );
+        if (hasOverdue) {
+          throw Errors.conflict(
+            'OVERDUE_LOAN_BLOCKS_BORROWING',
+            'Overdue active loans block new borrowing requests'
+          );
+        }
+
+        const duplicate = openLoans.some(
+          (l) => String(l.bookId) === String(book._id)
+        );
+        if (duplicate) {
+          throw Errors.conflict(
+            'DUPLICATE_OPEN_LOAN',
+            'You already have an open loan for this title'
+          );
+        }
+
+        const bookOpenCount = await LoanModel.countDocuments({
+          bookId: book._id,
+          status: { $in: OPEN_LOAN_STATUSES },
+        }).session(session);
+
+        if (bookOpenCount >= book.totalCopies) {
+          throw Errors.conflict(
+            'NO_COPIES_AVAILABLE',
+            'No available copies for this book'
+          );
+        }
+
+        const [loan] = await LoanModel.create(
+          [
+            {
+              borrowerId,
+              bookId: book._id,
+              bookTitleSnapshot: book.title,
+              bookLocationSnapshot: book.location,
+              status: 'PENDING_BORROW',
+              requestedAt: now,
+              version: 0,
+            },
+          ],
+          { session }
+        );
+        createdLoan = loan;
+      });
+
+      await auditService.log({
+        actorId: borrowerId,
+        actorRole: user.role,
+        action: 'LOAN_REQUESTED',
+        targetType: 'Loan',
+        targetId: String(createdLoan._id),
+      });
+
+      return createdLoan;
+    } finally {
+      await session.endSession();
+    }
+  },
+
+  async listForBorrower(borrowerId: string, limit = 50, cursor?: string) {
+    const query: Record<string, unknown> = { borrowerId };
+    if (cursor) query._id = { $lt: cursor };
+
+    const items = await LoanModel.find(query)
+      .sort({ requestedAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .lean();
+
+    const hasMore = items.length > limit;
+    const data = hasMore ? items.slice(0, limit) : items;
+    const nextCursor = hasMore ? String(data[data.length - 1]._id) : null;
+    return { data, nextCursor };
+  },
+
+  async listForStaff(status?: LoanStatus, limit = 50, cursor?: string) {
+    const query: Record<string, unknown> = {};
+    if (status) query.status = status;
+    if (cursor) query._id = { $lt: cursor };
+
+    const items = await LoanModel.find(query)
+      .sort({ requestedAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .lean();
+
+    const hasMore = items.length > limit;
+    const data = hasMore ? items.slice(0, limit) : items;
+    const nextCursor = hasMore ? String(data[data.length - 1]._id) : null;
+    return { data, nextCursor };
+  },
+
+  async cancelPending(loanId: string, borrowerId: string) {
+    const updated = await LoanModel.findOneAndUpdate(
+      { _id: loanId, borrowerId, status: 'PENDING_BORROW' },
+      { $set: { status: 'CANCELLED' }, $inc: { version: 1 } },
+      { new: true }
+    );
+    if (!updated) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Loan cannot be cancelled in its current state'
+      );
+    }
+
+    await auditService.log({
+      actorId: borrowerId,
+      actorRole: 'HSSV',
+      action: 'LOAN_CANCELLED',
+      targetType: 'Loan',
+      targetId: loanId,
+    });
+
+    return updated;
+  },
+
+  async requestReturn(loanId: string, borrowerId: string) {
+    const updated = await LoanModel.findOneAndUpdate(
+      { _id: loanId, borrowerId, status: 'BORROWED' },
+      {
+        $set: { status: 'PENDING_RETURN', returnRequestedAt: new Date() },
+        $inc: { version: 1 },
+      },
+      { new: true }
+    );
+    if (!updated) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Return can only be requested for an active borrowed loan'
+      );
+    }
+
+    await auditService.log({
+      actorId: borrowerId,
+      actorRole: 'HSSV',
+      action: 'LOAN_RETURN_REQUESTED',
+      targetType: 'Loan',
+      targetId: loanId,
+    });
+
+    return updated;
+  },
+
+  async approveBorrow(loanId: string, staffId: string) {
+    const now = new Date();
+    const dueAt = computeDueDate(now);
+
+    const updated = await LoanModel.findOneAndUpdate(
+      { _id: loanId, status: 'PENDING_BORROW' },
+      {
+        $set: {
+          status: 'BORROWED',
+          borrowedAt: now,
+          dueAt,
+          approvedBy: staffId,
+        },
+        $inc: { version: 1 },
+      },
+      { new: true }
+    );
+    if (!updated) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Loan is not in PENDING_BORROW state'
+      );
+    }
+
+    await auditService.log({
+      actorId: staffId,
+      actorRole: 'TT',
+      action: 'LOAN_APPROVED',
+      targetType: 'Loan',
+      targetId: loanId,
+    });
+
+    await notificationService.notify(
+      String(updated.borrowerId),
+      'LOAN_APPROVED',
+      `Yêu cầu mượn "${updated.bookTitleSnapshot}" đã được duyệt.`,
+      'loans'
+    );
+
+    return updated;
+  },
+
+  async rejectBorrow(loanId: string, staffId: string, reason: string) {
+    if (!reason || !reason.trim()) {
+      throw Errors.validation('Rejection reason is required');
+    }
+
+    const updated = await LoanModel.findOneAndUpdate(
+      { _id: loanId, status: 'PENDING_BORROW' },
+      {
+        $set: {
+          status: 'BORROW_REJECTED',
+          rejectedBy: staffId,
+          rejectReason: reason.trim(),
+        },
+        $inc: { version: 1 },
+      },
+      { new: true }
+    );
+    if (!updated) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Loan is not in PENDING_BORROW state'
+      );
+    }
+
+    await auditService.log({
+      actorId: staffId,
+      actorRole: 'TT',
+      action: 'LOAN_REJECTED',
+      targetType: 'Loan',
+      targetId: loanId,
+      reason: reason.trim(),
+    });
+
+    await notificationService.notify(
+      String(updated.borrowerId),
+      'LOAN_REJECTED',
+      `Yêu cầu mượn "${updated.bookTitleSnapshot}" bị từ chối: ${reason.trim()}`,
+      'loans'
+    );
+
+    return updated;
+  },
+
+  async approveReturn(loanId: string, staffId: string) {
+    const updated = await LoanModel.findOneAndUpdate(
+      { _id: loanId, status: 'PENDING_RETURN' },
+      {
+        $set: {
+          status: 'RETURNED',
+          returnedAt: new Date(),
+          returnApprovedBy: staffId,
+        },
+        $inc: { version: 1 },
+      },
+      { new: true }
+    );
+    if (!updated) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Loan is not in PENDING_RETURN state'
+      );
+    }
+
+    await auditService.log({
+      actorId: staffId,
+      actorRole: 'TT',
+      action: 'LOAN_RETURN_APPROVED',
+      targetType: 'Loan',
+      targetId: loanId,
+    });
+
+    await notificationService.notify(
+      String(updated.borrowerId),
+      'LOAN_RETURN_APPROVED',
+      `Trả sách "${updated.bookTitleSnapshot}" đã được xác nhận.`,
+      'history'
+    );
+
+    return updated;
+  },
+
+  async rejectReturn(loanId: string, staffId: string, reason: string) {
+    if (!reason || !reason.trim()) {
+      throw Errors.validation('Return rejection reason is required');
+    }
+
+    const updated = await LoanModel.findOneAndUpdate(
+      { _id: loanId, status: 'PENDING_RETURN' },
+      {
+        $set: {
+          status: 'BORROWED',
+          returnRejectedBy: staffId,
+          returnRejectReason: reason.trim(),
+        },
+        $inc: { version: 1 },
+      },
+      { new: true }
+    );
+    if (!updated) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Loan is not in PENDING_RETURN state'
+      );
+    }
+
+    await auditService.log({
+      actorId: staffId,
+      actorRole: 'TT',
+      action: 'LOAN_RETURN_REJECTED',
+      targetType: 'Loan',
+      targetId: loanId,
+      reason: reason.trim(),
+    });
+
+    await notificationService.notify(
+      String(updated.borrowerId),
+      'LOAN_RETURN_REJECTED',
+      `Yêu cầu trả "${updated.bookTitleSnapshot}" bị từ chối: ${reason.trim()}`,
+      'loans'
+    );
+
+    return updated;
+  },
+};

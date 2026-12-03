@@ -1,0 +1,70 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { authenticate } from '../../middleware/authenticate.js';
+import { authorize } from '../../middleware/authorize.js';
+import { validate } from '../../middleware/validate.js';
+import { accountsController } from './accounts.controller.js';
+
+export const accountsRouter = Router();
+
+const reviewSchema = z.object({
+  body: z.object({
+    decision: z.enum(['APPROVE', 'REJECT']),
+    reason: z.string().optional(),
+  }),
+});
+
+const adminCreateSchema = z.object({
+  body: z.object({
+    name: z.string().min(2),
+    phone: z.string().min(8),
+    cccd: z.string().min(9),
+    password: z.string().min(6),
+    role: z.enum(['HSSV', 'CB', 'NV', 'GV', 'TT', 'PHT', 'AD']),
+    className: z.string().optional(),
+    department: z.string().optional(),
+  }),
+});
+
+const adminUpdateSchema = z.object({
+  body: z.object({
+    role: z.enum(['HSSV', 'CB', 'NV', 'GV', 'TT', 'PHT', 'AD']).optional(),
+    isLocked: z.boolean().optional(),
+    resetPassword: z.string().min(6).optional(),
+  }),
+});
+
+accountsRouter.get(
+  '/staff/accounts',
+  authenticate,
+  authorize('TT', 'PHT', 'AD'),
+  accountsController.list
+);
+accountsRouter.post(
+  '/staff/accounts/:id/review',
+  authenticate,
+  authorize('PHT', 'AD'),
+  validate(reviewSchema),
+  accountsController.review
+);
+
+accountsRouter.get(
+  '/admin/users',
+  authenticate,
+  authorize('AD'),
+  accountsController.list
+);
+accountsRouter.post(
+  '/admin/users',
+  authenticate,
+  authorize('AD'),
+  validate(adminCreateSchema),
+  accountsController.adminCreate
+);
+accountsRouter.patch(
+  '/admin/users/:id',
+  authenticate,
+  authorize('AD'),
+  validate(adminUpdateSchema),
+  accountsController.adminUpdate
+);
