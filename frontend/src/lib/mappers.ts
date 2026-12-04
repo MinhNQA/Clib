@@ -28,10 +28,14 @@ export interface BackendUserDto {
 
 export interface BackendBookDto {
   _id: string;
+  code?: string;
+  column?: string;
   title: string;
   type: 'TEXTBOOK' | 'REFERENCE' | 'NOVEL' | 'OTHER';
-  location: string;
+  location?: string;
   totalCopies: number;
+  availableCopies?: number;
+  note?: string;
   active: boolean;
 }
 
@@ -131,10 +135,13 @@ export function mapUser(u: BackendUserDto): User {
 export function mapBook(b: BackendBookDto): Book {
   return {
     id: b._id,
+    code: b.code || b._id.slice(-6).toUpperCase(),
+    column: b.column || b.location || '',
     title: b.title,
     type: BOOK_TYPE_TO_VI[b.type],
-    location: b.location,
     total: b.totalCopies,
+    note: b.note ?? '',
+    availableCopies: b.availableCopies,
   };
 }
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore, available, canBorrow, isDueSoon, isOverdue, lateDays, userHasOverdue, userOpenLoans } from '../store/store';
 import type { Book, Loan, User } from '../types';
@@ -7,6 +7,7 @@ import { Badge, Button, Dialog, Empty, PAGE_SIZE, PageHeader, Pager, Tabs } from
 import { useToast } from '../components/shell';
 import { addDays, fmtDate, diffDays } from '../lib/date';
 import { normalize } from '../lib/text';
+import { BookCatalogSection } from './librarian';
 
 // ---------- Helpers ----------
 export function loanStatusBadge(s: ReturnType<typeof useStore>['state'], l: Loan) {
@@ -121,84 +122,55 @@ function Kpi({ ico, val, lbl }: { ico: string; val: number; lbl: string }) {
   );
 }
 
-// ---------- Thư viện (SCR-11) ----------
+// ---------- Thư viện / Danh mục sách cho Người mượn (SCR-11) ----------
 export function LibraryPage() {
   const { me, state, createLoanRequest } = useStore();
   const toast = useToast();
-  const [q, setQ] = useState('');
-  const [type, setType] = useState('');
-  const [page, setPage] = useState(1);
   const [pick, setPick] = useState<Book | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const rows = useMemo(
-    () =>
-      state.books.filter(
-        (b) => (!type || b.type === type) && (!q || normalize(b.title).includes(normalize(q))),
-      ),
-    [state.books, q, type],
-  );
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-
-  const confirm = () => {
+  const confirm = async () => {
     if (!pick) return;
     setBusy(true);
-    const r = createLoanRequest(pick.id);
+    const r = await createLoanRequest(pick.id);
     setBusy(false);
     setPick(null);
     toast(r.ok ? 'Đã gửi yêu cầu, chờ Thủ thư duyệt' : r.error ?? 'Không thể gửi yêu cầu', r.ok ? 'ok' : 'error');
   };
 
-  const canSee = !!me && me.role !== 'PHT';
+  const canSee = !!me && me.role !== 'PHT' && me.role !== 'AD';
 
   return (
     <>
-      <PageHeader title="Thư viện" />
+      <PageHeader title="Thư viện sách" />
       <div className="notice">
         <div className="notice-body"><strong>Tìm kiếm và khám phá kho sách của C-Libary.</strong></div>
       </div>
-      <div className="card toolbar">
-        <input className="search" placeholder="Tìm tên sách…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-        <select value={type} onChange={(e) => { setType(e.target.value); setPage(1); }}>
-          <option value="">Loại sách: Tất cả</option>
-          <option>Giáo trình</option><option>Tham khảo</option><option>Tiểu thuyết</option><option>Khác</option>
-        </select>
-      </div>
-      <div className="card">
-        {rows.length === 0 ? (
-          <Empty title="Không tìm thấy sách phù hợp" hint="Thử từ khóa khác hoặc bỏ bộ lọc loại sách." />
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Tên sách</th><th>Loại sách</th><th>Vị trí</th><th>Còn</th><th>Thao tác</th></tr></thead>
-              <tbody>
-                {slice.map((b) => {
-                  const av = available(state, b.id);
-                  const reason = me && canSee ? borrowBlockReason(state, me, b) : 'Không áp dụng cho tài khoản này';
-                  return (
-                    <tr key={b.id}>
-                      <td><span className="book-ico" aria-hidden>▤</span><strong>{b.title}</strong></td>
-                      <td>{b.type}</td>
-                      <td>{b.location}</td>
-                      <td><Badge>{av > 0 ? `Còn ${av} bản` : '0 bản'}</Badge></td>
-                      <td className="actions">
-                        {av === 0 ? (
-                          <Button variant="outline" disabled>Hết sách</Button>
-                        ) : (
-                          <Button disabled={!!reason || !canSee} title={reason ?? ''} onClick={() => setPick(b)}>⇄ Mượn</Button>
-                        )}
-                        {reason && av > 0 && <div className="disabled-reason">{reason}</div>}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <Pager page={page} pages={pages} onChange={setPage} />
-      </div>
+
+      <BookCatalogSection
+        renderActions={(b, av) => {
+          const reason = me && canSee ? borrowBlockReason(state, me, b) : 'Không áp dụng cho tài khoản này';
+          return (
+            <>
+              {av === 0 ? (
+                <Button variant="outline" className="btn-sm" disabled>
+                  Hết sách
+                </Button>
+              ) : (
+                <Button
+                  className="btn-sm"
+                  disabled={!!reason || !canSee}
+                  title={reason ?? ''}
+                  onClick={() => setPick(b)}
+                >
+                  ⇄ Mượn
+                </Button>
+              )}
+              {reason && av > 0 && <div className="disabled-reason">{reason}</div>}
+            </>
+          );
+        }}
+      />
 
       <Dialog
         open={!!pick}
@@ -221,8 +193,11 @@ export function BorrowSlip({ user, book, today }: { user: User; book: Book; toda
       <dt>Họ và tên</dt><dd>{user.name}</dd>
       <dt>{user.role === 'HSSV' ? 'Lớp' : 'Khoa'}</dt><dd>{user.role === 'HSSV' ? user.className : user.dept}</dd>
       <dt>Số điện thoại</dt><dd>{user.phone}</dd>
+      <dt>Mã sách</dt><dd><span className="book-code">{book.code}</span></dd>
       <dt>Tên sách</dt><dd>{book.title}</dd>
-      <dt>Vị trí</dt><dd>{book.location}</dd>
+      <dt>Loại</dt><dd>{book.type}</dd>
+      <dt>Cột</dt><dd>{book.column}</dd>
+      {book.note && <><dt>Ghi chú</dt><dd>{book.note}</dd></>}
       <dt>Thời gian mượn</dt><dd>{fmtDate(today)}</dd>
       <dt>Thời gian trả</dt><dd>{fmtDate(addDays(today, 7))} <span className="muted">(dự kiến)</span></dd>
     </dl>
@@ -250,9 +225,9 @@ export function BorrowReturnPage() {
     return (l: Loan) => !nq || normalize(l.bookTitle + ' ' + l.bookLocation).includes(nq);
   }
 
-  const confirmReturn = () => {
+  const confirmReturn = async () => {
     if (!returnPick) return;
-    const r = requestReturn(returnPick.id);
+    const r = await requestReturn(returnPick.id);
     setReturnPick(null);
     toast(r.ok ? 'Đã gửi yêu cầu trả, chờ Thủ thư xác nhận' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
   };
@@ -269,7 +244,7 @@ export function BorrowReturnPage() {
             { key: 'holding', label: 'Đang mượn', count: holding.length },
           ]}
         />
-        <input className="search" style={{ maxWidth: 360 }} placeholder="Tìm theo tên sách, vị trí…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <input className="search" style={{ maxWidth: 360 }} placeholder="Tìm theo tên sách, cột…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
       </div>
       <div className="notice">
         <div className="notice-body">
@@ -288,7 +263,7 @@ export function BorrowReturnPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Tên sách</th><th>Vị trí</th>
+                  <th>Tên sách</th><th>Cột</th>
                   {tab === 'pending' ? <th>Ngày yêu cầu</th> : <><th>Ngày mượn</th><th>Hạn trả</th></>}
                   <th>Trạng thái</th><th>Thao tác</th>
                 </tr>
@@ -314,8 +289,8 @@ export function BorrowReturnPage() {
                     </td>
                     <td className="actions">
                       {tab === 'pending' ? (
-                        <Button variant="outline" className="btn-sm" onClick={() => {
-                          const r = cancelLoanRequest(l.id);
+                        <Button variant="outline" className="btn-sm" onClick={async () => {
+                          const r = await cancelLoanRequest(l.id);
                           toast(r.ok ? 'Đã hủy yêu cầu' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
                         }}>Hủy yêu cầu</Button>
                       ) : l.status === 'Đang mượn' ? (
@@ -348,7 +323,7 @@ export function BorrowReturnPage() {
             <dt>{me.role === 'HSSV' ? 'Lớp' : 'Khoa'}</dt><dd>{me.role === 'HSSV' ? me.className : me.dept}</dd>
             <dt>Số điện thoại</dt><dd>{me.phone}</dd>
             <dt>Tên sách</dt><dd>{returnPick.bookTitle}</dd>
-            <dt>Vị trí</dt><dd>{returnPick.bookLocation}</dd>
+            <dt>Cột</dt><dd>{returnPick.bookLocation}</dd>
             <dt>Thời gian mượn</dt><dd>{fmtDate(returnPick.borrowDate)}</dd>
             <dt>Hạn trả</dt><dd>{fmtDate(returnPick.dueDate)}</dd>
             <dt>Ngày yêu cầu trả</dt><dd>{fmtDate(state.today)}</dd>

@@ -32,18 +32,24 @@ export const SEED_USERS: User[] = [
 ];
 
 export const SEED_BOOKS: Book[] = [
-  { id: 'B1', title: 'Cơ sở dữ liệu', type: 'Giáo trình', location: 'Kệ A2 - Ngăn 03', total: 3 },
-  { id: 'B2', title: 'Lập trình C', type: 'Giáo trình', location: 'Kệ A1 - Ngăn 02', total: 1 },
-  { id: 'B3', title: 'Mạng máy tính', type: 'Giáo trình', location: 'Kệ A1 - Ngăn 01', total: 0 },
-  { id: 'B4', title: 'Toán rời rạc', type: 'Tham khảo', location: 'Kệ B1 - Ngăn 01', total: 2 },
-  { id: 'B5', title: 'Sách thử xóa', type: 'Khác', location: 'Kệ C1 - Ngăn 01', total: 1 },
-  ...Array.from({ length: 20 }, (_, i) => ({
-    id: `B${i + 6}`,
-    title: ['Nhập môn lập trình', 'Cấu trúc dữ liệu và giải thuật', 'Kinh tế vi mô', 'Vật lý đại cương', 'Tiếng Anh học thuật'][i % 5] + ` — Tập ${Math.floor(i / 5) + 1}`,
-    type: (['Giáo trình', 'Tham khảo', 'Tiểu thuyết', 'Khác'] as const)[i % 4],
-    location: `Kệ ${String.fromCharCode(65 + (i % 5))}${1 + (i % 3)} - Ngăn ${String(i + 1).padStart(2, '0')}`,
-    total: 1 + (i % 5),
-  })),
+  { id: 'B1', column: 'Cột A2', code: 'GT-001', title: 'Cơ sở dữ liệu', type: 'Giáo trình', total: 3, note: 'Giáo trình bắt buộc học kỳ 1' },
+  { id: 'B2', column: 'Cột A1', code: 'GT-002', title: 'Lập trình C', type: 'Giáo trình', total: 1, note: 'Kèm bài tập thực hành' },
+  { id: 'B3', column: 'Cột A1', code: 'GT-003', title: 'Mạng máy tính', type: 'Giáo trình', total: 0, note: 'Đang chờ nhập bổ sung' },
+  { id: 'B4', column: 'Cột B1', code: 'TK-001', title: 'Toán rời rạc', type: 'Tham khảo', total: 2, note: 'Tài liệu ôn thi nền tảng' },
+  { id: 'B5', column: 'Cột C1', code: 'KH-001', title: 'Sách thử xóa', type: 'Khác', total: 1, note: 'Bản lưu mẫu kiểm thử' },
+  ...Array.from({ length: 20 }, (_, i) => {
+    const type = (['Giáo trình', 'Tham khảo', 'Tiểu thuyết', 'Khác'] as const)[i % 4];
+    const prefix = (['GT', 'TK', 'TT', 'KH'] as const)[i % 4];
+    return {
+      id: `B${i + 6}`,
+      column: `Cột ${String.fromCharCode(65 + (i % 5))}${1 + (i % 3)}`,
+      code: `${prefix}-${String(i + 10).padStart(3, '0')}`,
+      title: ['Nhập môn lập trình', 'Cấu trúc dữ liệu và giải thuật', 'Kinh tế vi mô', 'Vật lý đại cương', 'Tiếng Anh học thuật'][i % 5] + ` — Tập ${Math.floor(i / 5) + 1}`,
+      type,
+      total: 1 + (i % 5),
+      note: ['Bản in mới', 'Tái bản chỉnh lý', 'Đọc tại chỗ hoặc mượn 7 ngày', 'Có phụ lục bài tập', ''][i % 5],
+    };
+  }),
 ];
 
 export const SEED_LOANS: Loan[] = Array.from({ length: 40 }, (_, i) => {
@@ -58,7 +64,7 @@ export const SEED_LOANS: Loan[] = Array.from({ length: 40 }, (_, i) => {
     userId,
     bookId: `B${(i % 5) + 1}`,
     bookTitle: ['Cơ sở dữ liệu', 'Lập trình C', 'Mạng máy tính', 'Toán rời rạc', 'Sách thử xóa'][i % 5],
-    bookLocation: `Kệ ${String.fromCharCode(65 + (i % 5))}1 - Ngăn ${String(i + 1).padStart(2, '0')}`,
+    bookLocation: `Cột ${String.fromCharCode(65 + (i % 5))}1`,
     requestedAt: overdueCase ? `2026-11-${i === 36 ? '12' : '18'}T09:00:00` : `2026-11-${day}T09:00:00`,
     borrowDate: status === 'Chờ duyệt mượn' ? null : overdueCase ? `2026-11-${i === 36 ? '12' : '18'}` : `2026-11-${day}`,
     dueDate: status === 'Chờ duyệt mượn' ? null : overdueCase ? (i === 36 ? '2026-11-30' : '2026-11-23') : `2026-12-${String(1 + (i % 20)).padStart(2, '0')}`,

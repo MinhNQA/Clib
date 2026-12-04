@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type {
   Book,
+  BookInput,
   BorrowerRole,
   Loan,
   LogEntry,
@@ -68,14 +69,23 @@ const emptyState = (): State => ({
   error: null,
 });
 
-export const openCount = (s: State, bookId: string) =>
-  s.loans.filter(
+export const openCount = (s: State, bookId: string) => {
+  const b = s.books.find((x) => x.id === bookId);
+  if (b && APP_MODE === 'live' && b.availableCopies !== undefined) {
+    return Math.max(0, b.total - b.availableCopies);
+  }
+  return s.loans.filter(
     (l) => l.bookId === bookId && OPEN_LOAN_STATUSES.includes(l.status)
   ).length;
+};
 
 export const available = (s: State, bookId: string) => {
   const b = s.books.find((x) => x.id === bookId);
-  return b ? Math.max(0, b.total - openCount(s, bookId)) : 0;
+  if (!b) return 0;
+  if (APP_MODE === 'live' && b.availableCopies !== undefined) {
+    return b.availableCopies;
+  }
+  return Math.max(0, b.total - openCount(s, bookId));
 };
 
 export function lateDays(s: State, loan: Loan): number {
@@ -150,8 +160,8 @@ interface Ctx {
   requestReturn: (loanId: string) => Promise<Result>;
   approveReturn: (loanId: string) => Promise<Result>;
   rejectReturn: (loanId: string, reason: string) => Promise<Result>;
-  addBook: (b: Omit<Book, 'id'>) => Promise<Result>;
-  updateBook: (id: string, b: Omit<Book, 'id'>) => Promise<Result>;
+  addBook: (b: BookInput) => Promise<Result>;
+  updateBook: (id: string, b: BookInput) => Promise<Result>;
   deleteBook: (id: string) => Promise<Result>;
   markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
@@ -177,6 +187,18 @@ function toErrorMessage(err: unknown): string {
 
 const DEMO_KEY = 'clib_demo_state';
 
+function normalizeSavedBook(raw: Partial<Book> & { location?: string }, idx: number): Book {
+  return {
+    id: raw.id ?? `B${idx + 1}`,
+    code: raw.code || raw.id || `MS-${String(idx + 1).padStart(3, '0')}`,
+    column: raw.column || raw.location || 'Cột A1',
+    title: raw.title ?? '',
+    type: raw.type ?? 'Khác',
+    total: typeof raw.total === 'number' ? raw.total : 0,
+    note: raw.note ?? '',
+  };
+}
+
 const initialDemoState = (): State => {
   try {
     const raw = localStorage.getItem(DEMO_KEY);
@@ -185,7 +207,7 @@ const initialDemoState = (): State => {
       return {
         ...emptyState(),
         users: parsed.users ?? SEED_USERS,
-        books: parsed.books ?? SEED_BOOKS,
+        books: parsed.books ? parsed.books.map(normalizeSavedBook) : SEED_BOOKS,
         loans: parsed.loans ?? SEED_LOANS,
         notifications: parsed.notifications ?? SEED_NOTIFICATIONS,
         logs: parsed.logs ?? SEED_LOGS,
@@ -245,7 +267,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const [booksRes, notifRes, loansRes, accountsRes, logsRes] =
         await Promise.all([
           api.get<{ data: BackendBookDto[] }>(
-            isTT || isPHT ? '/staff/books?limit=100' : '/books?limit=100'
+            isTT || isPHT || isAD ? '/staff/books?limit=100' : '/books?limit=100'
           ),
           api.get<{ data: BackendNotificationDto[] }>('/notifications?limit=100'),
           isBorrower
@@ -431,10 +453,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await api.patch(`/admin/users/${userId}`, { resetPassword: newPw });
       }),
 
-    createLoanRequest: (bookId) =>
-      runMutation(async () => {
+    createLoanRequest: async (bookId) => {
+      if (APP_MODE === 'demo') {
+        if (!meUser) return { ok: false, error: 'Chưa đăng nhập.' };
+        const book = state.books.find((x) => x.id === bookId);
+        if (!book) return { ok: false, error: 'Không tìm thấy sách.' };
+        if (available(state, bookId) < 1) return { ok: false, error: 'Sách đã hết.' };
+        const newLoan: Loan = {
+          id: `G${Date.now()}`,
+          userId: meUser.id,
+          bookId: book.id,
+          bookTitle: book.title,
+          bookLocation: book.column,
+          requestedAt: `${state.today}T09:00:00`,
+          borrowDate: null,
+          dueDate: null,
+          returnRequestedAt: null,
+          returnedAt: null,
+          status: 'Chờ duyệt mượn',
+        };
+        setState((prev) => ({ ...prev, loans: [newLoan, ...prev.loans] }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post('/loans', { bookId });
-      }),
+      });
+    },
 
     cancelLoanRequest: (loanId) =>
       runMutation(async () => {
@@ -466,30 +510,92 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await api.post(`/staff/loans/${loanId}/return/reject`, { reason });
       }),
 
-    addBook: (b) =>
-      runMutation(async () => {
+    addBook: async (b) => {
+      if (APP_MODE === 'demo') {
+        const dup = state.books.some(
+          (x) => x.code.trim().toLowerCase() === b.code.trim().toLowerCase()
+        );
+        if (dup) return { ok: false, error: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.' };
+        const nextBook: Book = {
+          id: `B${Date.now()}`,
+          code: b.code.trim(),
+          column: b.column.trim(),
+          title: b.title.trim(),
+          type: b.type,
+          total: b.total,
+          note: b.note.trim(),
+        };
+        setState((prev) => ({ ...prev, books: [nextBook, ...prev.books] }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post('/staff/books', {
-          title: b.title,
+          code: b.code.trim(),
+          column: b.column.trim(),
+          title: b.title.trim(),
           type: BOOK_TYPE_TO_API[b.type],
-          location: b.location,
           totalCopies: b.total,
+          note: b.note.trim(),
         });
-      }),
+      });
+    },
 
-    updateBook: (id, b) =>
-      runMutation(async () => {
+    updateBook: async (id, b) => {
+      if (APP_MODE === 'demo') {
+        const dup = state.books.some(
+          (x) => x.id !== id && x.code.trim().toLowerCase() === b.code.trim().toLowerCase()
+        );
+        if (dup) return { ok: false, error: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.' };
+        const open = openCount(state, id);
+        if (b.total < open) {
+          return { ok: false, error: `Số lượng không được nhỏ hơn số giao dịch mở (${open}).` };
+        }
+        setState((prev) => ({
+          ...prev,
+          books: prev.books.map((x) =>
+            x.id === id
+              ? {
+                  ...x,
+                  code: b.code.trim(),
+                  column: b.column.trim(),
+                  title: b.title.trim(),
+                  type: b.type,
+                  total: b.total,
+                  note: b.note.trim(),
+                }
+              : x
+          ),
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.patch(`/staff/books/${id}`, {
-          title: b.title,
+          code: b.code.trim(),
+          column: b.column.trim(),
+          title: b.title.trim(),
           type: BOOK_TYPE_TO_API[b.type],
-          location: b.location,
           totalCopies: b.total,
+          note: b.note.trim(),
         });
-      }),
+      });
+    },
 
-    deleteBook: (id) =>
-      runMutation(async () => {
+    deleteBook: async (id) => {
+      if (APP_MODE === 'demo') {
+        const open = openCount(state, id);
+        if (open > 0) {
+          return { ok: false, error: `Không thể xóa: sách còn ${open} giao dịch mở.` };
+        }
+        setState((prev) => ({
+          ...prev,
+          books: prev.books.filter((x) => x.id !== id),
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.patch(`/staff/books/${id}`, { active: false });
-      }),
+      });
+    },
 
     markRead: async (id) => {
       await api.patch(`/notifications/${id}`);

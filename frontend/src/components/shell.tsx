@@ -42,9 +42,10 @@ export const NAV: NavDef[] = [
 
   { to: '/', label: 'Bảng điều khiển', icon: '▦', roles: ['PHT'] },
   { to: '/thanh-vien', label: 'Duyệt tài khoản', icon: '👥', roles: ['PHT'] },
-  { to: '/sach-xem', label: 'Thư viện', icon: '▤', roles: ['PHT'] },
+  { to: '/sach-xem', label: 'Quản lý sách', icon: '▤', roles: ['PHT'] },
 
   { to: '/', label: 'Bảng điều khiển', icon: '▦', roles: ['AD'] },
+  { to: '/sach-xem', label: 'Quản lý sách', icon: '▤', roles: ['AD'] },
   { to: '/nhat-ky', label: 'Nhật ký hành động', icon: '↺', roles: ['AD'] },
   { to: '/phan-quyen', label: 'Quản trị tài khoản', icon: '👥', roles: ['AD'] },
 ];
@@ -86,7 +87,12 @@ export function AppShell() {
       approvals: '/thanh-vien',
       account: '/ho-so',
       history: '/lich-su',
-      books: '/quan-ly-sach',
+      books:
+        me.role === 'TT'
+          ? '/quan-ly-sach'
+          : me.role === 'PHT' || me.role === 'AD'
+            ? '/sach-xem'
+            : '/thu-vien',
       none: '/',
     };
     return map[n.target] ?? '/';

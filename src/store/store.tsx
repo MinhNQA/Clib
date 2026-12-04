@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Book, LogEntry, Loan, Notification, Role, User, AccountStatus, BorrowerRole } from '../types';
+import type { Book, BookInput, LogEntry, Loan, Notification, Role, User, AccountStatus, BorrowerRole } from '../types';
 import { OPEN_LOAN_STATUSES, ROLE_LABEL } from '../types';
 import { SEED_BOOKS, SEED_LOANS, SEED_LOGS, SEED_NOTIFICATIONS, SEED_USERS } from '../data/seed';
 import { addDays, diffDays, nextWorkday, todayISO } from '../lib/date';
@@ -39,6 +39,18 @@ const initial = (): State => ({
   seq: 100,
 });
 
+function normalizeSavedBook(raw: Partial<Book> & { location?: string }, idx: number): Book {
+  return {
+    id: raw.id ?? `B${idx + 1}`,
+    code: raw.code || raw.id || `MS-${String(idx + 1).padStart(3, '0')}`,
+    column: raw.column || raw.location || 'Cột A1',
+    title: raw.title ?? '',
+    type: raw.type ?? 'Khác',
+    total: typeof raw.total === 'number' ? raw.total : 0,
+    note: raw.note ?? '',
+  };
+}
+
 function load(): State {
   try {
     const raw = localStorage.getItem(KEY);
@@ -54,7 +66,7 @@ function load(): State {
         ...fresh,
         ...saved,
         users: mergeRows(fresh.users, saved.users),
-        books: mergeRows(fresh.books, saved.books),
+        books: mergeRows(fresh.books, saved.books?.map(normalizeSavedBook)),
         loans: mergeRows(fresh.loans, saved.loans),
         logs: mergeRows(fresh.logs, saved.logs),
         notifications: mergeRows(fresh.notifications, saved.notifications),
@@ -126,8 +138,8 @@ interface Ctx {
   requestReturn: (loanId: string) => Result;
   approveReturn: (loanId: string) => Result;
   rejectReturn: (loanId: string, reason: string) => Result;
-  addBook: (b: Omit<Book, 'id'>) => Result;
-  updateBook: (id: string, b: Omit<Book, 'id'>) => Result;
+  addBook: (b: BookInput) => Result;
+  updateBook: (id: string, b: BookInput) => Result;
   deleteBook: (id: string) => Result;
   markRead: (id: string) => void;
   markAllRead: () => void;
@@ -337,7 +349,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           userId: u.id,
           bookId: b.id,
           bookTitle: b.title,
-          bookLocation: b.location,
+          bookLocation: b.column,
           requestedAt: new Date().toISOString(),
           borrowDate: null,
           dueDate: null,
@@ -423,22 +435,58 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     addBook: (b) =>
       commit((st) => {
-        if (!b.title.trim() || !b.location.trim()) return { error: 'Vui lòng nhập đủ Tên sách và Vị trí.' };
+        if (!b.title.trim() || !b.column.trim() || !b.code.trim()) {
+          return { error: 'Vui lòng nhập đủ Cột, Mã và Tên sách.' };
+        }
+        const dup = st.books.some(
+          (x) => x.code.trim().toLowerCase() === b.code.trim().toLowerCase()
+        );
+        if (dup) return { error: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.' };
         if (!Number.isInteger(b.total) || b.total < 0) return { error: 'Số lượng phải là số nguyên ≥ 0.' };
         const id = `B${st.seq}`;
         const actor = actorOf(st);
-        return log({ ...st, books: [...st.books, { ...b, id }], seq: st.seq + 1 }, actor.name, actor.role, 'Thêm sách', b.title);
+        const created: Book = {
+          id,
+          code: b.code.trim(),
+          column: b.column.trim(),
+          title: b.title.trim(),
+          type: b.type,
+          total: b.total,
+          note: b.note.trim(),
+        };
+        return log({ ...st, books: [...st.books, created], seq: st.seq + 1 }, actor.name, actor.role, 'Thêm sách', b.title);
       }),
 
     updateBook: (id, b) =>
       commit((st) => {
-        if (!b.title.trim() || !b.location.trim()) return { error: 'Vui lòng nhập đủ Tên sách và Vị trí.' };
+        if (!b.title.trim() || !b.column.trim() || !b.code.trim()) {
+          return { error: 'Vui lòng nhập đủ Cột, Mã và Tên sách.' };
+        }
+        const dup = st.books.some(
+          (x) => x.id !== id && x.code.trim().toLowerCase() === b.code.trim().toLowerCase()
+        );
+        if (dup) return { error: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.' };
         if (!Number.isInteger(b.total) || b.total < 0) return { error: 'Số lượng phải là số nguyên ≥ 0.' };
         const open = openCount(st, id);
         if (b.total < open) return { error: `Số lượng không được nhỏ hơn số giao dịch mở (${open}).` }; // BR-30
         const actor = actorOf(st);
         return log(
-          { ...st, books: st.books.map((x) => (x.id === id ? { ...x, ...b } : x)) },
+          {
+            ...st,
+            books: st.books.map((x) =>
+              x.id === id
+                ? {
+                    ...x,
+                    code: b.code.trim(),
+                    column: b.column.trim(),
+                    title: b.title.trim(),
+                    type: b.type,
+                    total: b.total,
+                    note: b.note.trim(),
+                  }
+                : x
+            ),
+          },
           actor.name,
           actor.role,
           'Sửa sách',

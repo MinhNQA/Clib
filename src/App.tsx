@@ -37,7 +37,7 @@ export default function App() {
           <Route path="/quan-ly-sach" element={<RequireRole roles={['TT']}><BooksPage editable /></RequireRole>} />
           <Route path="/phe-duyet" element={<RequireRole roles={['TT']}><ApprovalsPage /></RequireRole>} />
           <Route path="/thanh-vien" element={<RequireRole roles={['TT', 'PHT']}><MembersPageRoute /></RequireRole>} />
-          <Route path="/sach-xem" element={<RequireRole roles={['PHT']}><BooksPage editable={false} /></RequireRole>} />
+          <Route path="/sach-xem" element={<RequireRole roles={['PHT', 'AD']}><BooksPage editable={false} /></RequireRole>} />
           <Route path="/nhat-ky" element={<RequireRole roles={['AD']}><LogsPage /></RequireRole>} />
           <Route path="/phan-quyen" element={<RequireRole roles={['AD']}><PermissionsPage /></RequireRole>} />
           <Route path="/ho-so" element={<ProfilePage />} />

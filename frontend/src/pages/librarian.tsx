@@ -1,7 +1,7 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore, available, isOverdue, openCount } from '../store/store';
-import type { Book } from '../types';
+import type { Book, BookInput } from '../types';
 import { Badge, Button, Dialog, Empty, Field, Kpi, PAGE_SIZE, PageHeader, Pager } from '../components/ui';
 import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
@@ -73,39 +73,104 @@ export function LibrarianDashboard() {
   );
 }
 
-// ---------- Quản lý sách (SCR-21 / SCR-32 chỉ xem) ----------
-const BOOK_TYPES: Book['type'][] = ['Giáo trình', 'Tham khảo', 'Tiểu thuyết', 'Khác'];
+// ---------- Bảng danh mục sách dùng chung (Cột | Mã | Tên | Loại | Số lượng | Ghi chú) ----------
+export const BOOK_TYPES: Book['type'][] = ['Giáo trình', 'Tham khảo', 'Tiểu thuyết', 'Khác'];
 
-export function BooksPage({ editable }: { editable: boolean }) {
-  const { state, addBook, updateBook, deleteBook } = useStore();
-  const toast = useToast();
+export function BookCatalogSection({
+  renderActions,
+}: {
+  renderActions?: (book: Book, avail: number) => ReactNode;
+}) {
+  const { state } = useStore();
   const [q, setQ] = useState('');
+  const [type, setType] = useState('');
+  const [col, setCol] = useState('');
   const [page, setPage] = useState(1);
-  const [editing, setEditing] = useState<Book | 'new' | null>(null);
-  const [del, setDel] = useState<Book | null>(null);
 
-  const rows = useMemo(() => state.books.filter((b) => !q || normalize(b.title).includes(normalize(q))), [state.books, q]);
+  const columns = useMemo(
+    () =>
+      Array.from(
+        new Set(state.books.map((b) => b.column.trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b, 'vi')),
+    [state.books]
+  );
+
+  const rows = useMemo(() => {
+    const nq = normalize(q);
+    return state.books.filter((b) => {
+      if (type && b.type !== type) return false;
+      if (col && b.column.trim() !== col) return false;
+      if (nq) {
+        const hay = normalize(`${b.column} ${b.code} ${b.title} ${b.type} ${b.note}`);
+        if (!hay.includes(nq)) return false;
+      }
+      return true;
+    });
+  }, [state.books, q, type, col]);
+
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const safePage = Math.min(page, pages);
+  const slice = rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   return (
     <>
-      <PageHeader
-        title={editable ? 'Quản lý sách' : 'Sách (chỉ xem)'}
-        actions={editable && <Button onClick={() => setEditing('new')}>+ Thêm sách</Button>}
-      />
       <div className="card toolbar">
-        <input className="search" placeholder="Tìm tên sách…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <input
+          className="search"
+          placeholder="Tìm theo cột, mã, tên sách, ghi chú…"
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          value={col}
+          onChange={(e) => {
+            setCol(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="">Cột: Tất cả</option>
+          {columns.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+        <select
+          value={type}
+          onChange={(e) => {
+            setType(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="">Loại: Tất cả</option>
+          {BOOK_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
       </div>
       <div className="card">
-        {rows.length === 0 ? <Empty title="Không tìm thấy sách" /> : (
+        {rows.length === 0 ? (
+          <Empty
+            title="Không tìm thấy sách phù hợp"
+            hint="Thử từ khóa khác hoặc bỏ bộ lọc Cột / Loại."
+          />
+        ) : (
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Mã</th><th>Tên sách</th><th>Loại sách</th><th>Vị trí</th>
-                  <th className="num">Số lượng</th><th className="num">Khả dụng</th>
-                  {editable && <th>Thao tác</th>}
+                  <th>Cột</th>
+                  <th>Mã</th>
+                  <th>Tên</th>
+                  <th>Loại</th>
+                  <th className="num">Số lượng</th>
+                  <th>Ghi chú</th>
+                  {renderActions && <th>Thao tác</th>}
                 </tr>
               </thead>
               <tbody>
@@ -113,17 +178,30 @@ export function BooksPage({ editable }: { editable: boolean }) {
                   const av = available(state, b.id);
                   return (
                     <tr key={b.id}>
-                      <td>{b.id}</td>
-                      <td><strong>{b.title}</strong></td>
-                      <td><Badge>{b.type}</Badge></td>
-                      <td>{b.location}</td>
-                      <td className="num">{b.total}</td>
-                      <td className="num"><Badge>{av > 0 ? `Còn ${av} bản` : '0 bản'}</Badge></td>
-                      {editable && (
-                        <td className="actions">
-                          <Button variant="outline" className="btn-sm" onClick={() => setEditing(b)}>✎ Sửa</Button>{' '}
-                          <Button variant="outline" className="btn-sm" onClick={() => setDel(b)}>🗑 Xóa</Button>
-                        </td>
+                      <td className="book-col">{b.column || '—'}</td>
+                      <td>
+                        <span className="book-code">{b.code}</span>
+                      </td>
+                      <td>
+                        <strong>{b.title}</strong>
+                      </td>
+                      <td>
+                        <Badge>{b.type}</Badge>
+                      </td>
+                      <td className="num">
+                        <Badge>
+                          {av > 0 ? `Còn ${av}/${b.total}` : `0/${b.total} (Hết)`}
+                        </Badge>
+                      </td>
+                      <td>
+                        {b.note ? (
+                          <span className="book-note">{b.note}</span>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
+                      {renderActions && (
+                        <td className="actions">{renderActions(b, av)}</td>
                       )}
                     </tr>
                   );
@@ -132,16 +210,54 @@ export function BooksPage({ editable }: { editable: boolean }) {
             </table>
           </div>
         )}
-        <Pager page={page} pages={pages} onChange={setPage} />
+        <Pager page={safePage} pages={pages} onChange={setPage} />
       </div>
+    </>
+  );
+}
+
+// ---------- Quản lý sách (SCR-21 Thủ thư / SCR-32 PHT & Admin chỉ xem) ----------
+export function BooksPage({ editable }: { editable: boolean }) {
+  const { state, addBook, updateBook, deleteBook } = useStore();
+  const toast = useToast();
+  const [editing, setEditing] = useState<Book | 'new' | null>(null);
+  const [del, setDel] = useState<Book | null>(null);
+
+  return (
+    <>
+      <PageHeader
+        title={editable ? 'Quản lý sách' : 'Quản lý sách (Chỉ xem)'}
+        actions={editable && <Button onClick={() => setEditing('new')}>+ Thêm sách</Button>}
+      />
+
+      <BookCatalogSection
+        renderActions={
+          editable
+            ? (b) => (
+                <>
+                  <Button variant="outline" className="btn-sm" onClick={() => setEditing(b)}>
+                    ✎ Sửa
+                  </Button>{' '}
+                  <Button variant="outline" className="btn-sm" onClick={() => setDel(b)}>
+                    🗑 Xóa
+                  </Button>
+                </>
+              )
+            : undefined
+        }
+      />
 
       {editable && editing && (
         <BookForm
           initial={editing === 'new' ? null : editing}
+          existingBooks={state.books}
           openCount={editing === 'new' ? 0 : openCount(state, editing.id)}
           onClose={() => setEditing(null)}
           onSave={async (b) => {
-            const r = editing === 'new' ? await addBook(b) : await updateBook((editing as Book).id, b);
+            const r =
+              editing === 'new'
+                ? await addBook(b)
+                : await updateBook((editing as Book).id, b);
             if (r.ok) {
               setEditing(null);
               toast(editing === 'new' ? 'Đã thêm sách' : 'Đã lưu thay đổi', 'ok');
@@ -154,21 +270,33 @@ export function BooksPage({ editable }: { editable: boolean }) {
       <Dialog
         open={!!del}
         danger
-        title={del ? `Xóa "${del.title}"?` : ''}
+        title={del ? `Xóa "${del.title}" (${del.code})?` : ''}
         onClose={() => setDel(null)}
-        footer={<>
-          <Button variant="outline" onClick={() => setDel(null)}>Hủy</Button>
-          <Button variant="danger" disabled={!!del && openCount(state, del.id) > 0} onClick={async () => {
-            if (!del) return;
-            const r = await deleteBook(del.id);
-            setDel(null);
-            toast(r.ok ? 'Đã xóa sách' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
-          }}>Xác nhận xóa</Button>
-        </>}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setDel(null)}>
+              Hủy
+            </Button>
+            <Button
+              variant="danger"
+              disabled={!!del && openCount(state, del.id) > 0}
+              onClick={async () => {
+                if (!del) return;
+                const r = await deleteBook(del.id);
+                setDel(null);
+                toast(r.ok ? 'Đã xóa sách' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
+              }}
+            >
+              Xác nhận xóa
+            </Button>
+          </>
+        }
       >
-        <p>Dữ liệu sẽ bị xóa vĩnh viễn khỏi CSDL và không thể khôi phục.</p>
+        <p>Sách sẽ bị xóa khỏi danh mục thư viện.</p>
         {del && openCount(state, del.id) > 0 && (
-          <div className="error-banner">Không thể xóa: sách còn {openCount(state, del.id)} giao dịch mở (BR-32).</div>
+          <div className="error-banner">
+            Không thể xóa: sách còn {openCount(state, del.id)} giao dịch mở (BR-32).
+          </div>
         )}
       </Dialog>
     </>
@@ -177,33 +305,58 @@ export function BooksPage({ editable }: { editable: boolean }) {
 
 function BookForm({
   initial,
+  existingBooks,
   openCount: open,
   onClose,
   onSave,
 }: {
   initial: Book | null;
+  existingBooks: Book[];
   openCount: number;
   onClose: () => void;
-  onSave: (b: Omit<Book, 'id'>) => Promise<{ ok: boolean; error?: string }>;
+  onSave: (b: BookInput) => Promise<{ ok: boolean; error?: string }>;
 }) {
+  const [column, setColumn] = useState(initial?.column ?? '');
+  const [code, setCode] = useState(initial?.code ?? '');
   const [title, setTitle] = useState(initial?.title ?? '');
-  const [location, setLocation] = useState(initial?.location ?? '');
-  const [total, setTotal] = useState(initial ? String(initial.total) : '');
   const [type, setType] = useState<Book['type'] | ''>(initial?.type ?? '');
+  const [total, setTotal] = useState(initial ? String(initial.total) : '');
+  const [note, setNote] = useState(initial?.note ?? '');
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    setFormErr(null);
     const er: Record<string, string> = {};
+    if (!column.trim()) er.column = 'Vui lòng nhập cột / kệ sách';
+    if (!code.trim()) {
+      er.code = 'Vui lòng nhập mã sách';
+    } else {
+      const lower = code.trim().toLowerCase();
+      const dup = existingBooks.some(
+        (x) => x.id !== initial?.id && x.code.trim().toLowerCase() === lower
+      );
+      if (dup) er.code = 'Mã sách đã tồn tại, vui lòng nhập mã khác';
+    }
     if (!title.trim()) er.title = 'Vui lòng nhập tên sách';
-    if (!location.trim()) er.location = 'Vui lòng nhập vị trí';
+    if (!type) er.type = 'Vui lòng chọn loại sách';
     if (!/^\d+$/.test(total)) er.total = 'Số lượng là số nguyên ≥ 0';
     else if (Number(total) < open) er.total = `Không được nhỏ hơn số giao dịch mở (${open})`;
-    if (!type) er.type = 'Vui lòng chọn loại sách';
     setErrs(er);
     if (Object.keys(er).length) return;
-    const r = await onSave({ title: title.trim(), location: location.trim(), total: Number(total), type: type as Book['type'] });
+
+    setSaving(true);
+    const r = await onSave({
+      column: column.trim(),
+      code: code.trim(),
+      title: title.trim(),
+      type: type as Book['type'],
+      total: Number(total),
+      note: note.trim(),
+    });
+    setSaving(false);
     if (!r.ok) setFormErr(r.error ?? 'Lỗi');
   };
 
@@ -211,18 +364,64 @@ function BookForm({
     <Dialog open title={initial ? 'Sửa sách' : 'Thêm sách'} onClose={onClose} footer={null}>
       <form className="stack" onSubmit={submit} noValidate>
         {formErr && <div className="error-banner">{formErr}</div>}
-        <Field label="Tên sách" required error={errs.title}><input value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
-        <Field label="Vị trí sách" required error={errs.location}><input value={location} onChange={(e) => setLocation(e.target.value)} /></Field>
-        <Field label="Số lượng" required error={errs.total}><input inputMode="numeric" value={total} onChange={(e) => setTotal(e.target.value.replace(/[^\d]/g, ''))} /></Field>
-        <Field label="Loại sách" required error={errs.type}>
-          <select value={type} onChange={(e) => setType(e.target.value as Book['type'])}>
-            <option value="">Chọn loại</option>
-            {BOOK_TYPES.map((t) => <option key={t}>{t}</option>)}
-          </select>
+        <div className="grid-2">
+          <Field label="Cột" required error={errs.column}>
+            <input
+              placeholder="VD: Cột A1"
+              value={column}
+              onChange={(e) => setColumn(e.target.value)}
+            />
+          </Field>
+          <Field label="Mã" required error={errs.code}>
+            <input
+              placeholder="VD: GT-001"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+            />
+          </Field>
+        </div>
+        <Field label="Tên" required error={errs.title}>
+          <input
+            placeholder="Nhập tên sách"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
         </Field>
         <div className="grid-2">
-          <Button type="button" variant="outline" onClick={onClose}>Hủy</Button>
-          <Button type="submit">Lưu</Button>
+          <Field label="Loại" required error={errs.type}>
+            <select value={type} onChange={(e) => setType(e.target.value as Book['type'])}>
+              <option value="">Chọn loại</option>
+              {BOOK_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Số lượng" required error={errs.total}>
+            <input
+              inputMode="numeric"
+              placeholder="0"
+              value={total}
+              onChange={(e) => setTotal(e.target.value.replace(/[^\d]/g, ''))}
+            />
+          </Field>
+        </div>
+        <Field label="Ghi chú" error={errs.note}>
+          <textarea
+            rows={2}
+            placeholder="Tình trạng sách, ấn bản, lưu ý khi mượn (không bắt buộc)…"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+        </Field>
+        <div className="grid-2">
+          <Button type="button" variant="outline" onClick={onClose}>
+            Hủy
+          </Button>
+          <Button type="submit" disabled={saving}>
+            {saving ? 'Đang lưu…' : 'Lưu'}
+          </Button>
         </div>
       </form>
     </Dialog>

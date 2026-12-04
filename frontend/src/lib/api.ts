@@ -37,6 +37,9 @@ const ERROR_MESSAGES_VI: Record<string, string> = {
   OVERDUE_LOAN_BLOCKS_BORROWING: 'Bạn đang có sách quá hạn, không thể mượn thêm.',
   DUPLICATE_OPEN_LOAN: 'Bạn đang có yêu cầu hoặc đang mượn tựa sách này.',
   NO_COPIES_AVAILABLE: 'Sách này hiện đã hết bản có sẵn.',
+  DUPLICATE_BOOK_CODE: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.',
+  BOOK_HAS_OPEN_LOANS: 'Không thể xóa sách khi còn giao dịch đang mở.',
+  TOTAL_BELOW_OPEN_LOANS: 'Số lượng sách không được nhỏ hơn số giao dịch đang mở.',
   INVALID_STATE_TRANSITION: 'Trạng thái phiếu mượn không hợp lệ để thực hiện thao tác này.',
   TOO_MANY_REQUESTS: 'Quá nhiều lần thử đăng nhập, vui lòng thử lại sau.',
 };

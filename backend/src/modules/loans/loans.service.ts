@@ -86,7 +86,7 @@ export const loansService = {
               borrowerId,
               bookId: book._id,
               bookTitleSnapshot: book.title,
-              bookLocationSnapshot: book.location,
+              bookLocationSnapshot: book.column || book.location || '',
               status: 'PENDING_BORROW',
               requestedAt: now,
               version: 0,

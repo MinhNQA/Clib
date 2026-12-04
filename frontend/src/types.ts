@@ -35,11 +35,16 @@ export interface User {
 
 export interface Book {
   id: string;
+  code: string;
+  column: string;
   title: string;
   type: 'Giáo trình' | 'Tham khảo' | 'Tiểu thuyết' | 'Khác';
-  location: string;
   total: number;
+  note: string;
+  availableCopies?: number;
 }
+
+export type BookInput = Omit<Book, 'id' | 'availableCopies'>;
 
 export type LoanStatus =
   | 'Chờ duyệt mượn'

@@ -15,7 +15,7 @@ export const openApiSpec = {
     '/me/password': { patch: { summary: 'Change own password' } },
     '/books': { get: { summary: 'Browse active catalog with availability' } },
     '/staff/books': {
-      get: { summary: 'List catalog (TT, PHT)' },
+      get: { summary: 'List catalog (TT, PHT, AD)' },
       post: { summary: 'Create book title (TT)' },
     },
     '/staff/books/{id}': { patch: { summary: 'Update book title (TT)' } },

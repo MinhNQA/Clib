@@ -133,7 +133,7 @@ export function ApprovalsPage() {
               <thead>
                 <tr>
                   {showCheck && <th><input type="checkbox" style={{ width: 'auto' }} checked={allOn} onChange={() => setSel(allOn ? new Set() : new Set(slice.map((l) => l.id)))} aria-label="Chọn tất cả" /></th>}
-                  <th>Người mượn</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th><th>Tên sách</th><th>Vị trí</th>
+                  <th>Người mượn</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th><th>Tên sách</th><th>Cột</th>
                   <th>Ngày mượn</th><th>Hạn trả</th><th>Ngày yêu cầu</th><th>Ngày trễ</th><th>Thao tác</th>
                 </tr>
               </thead>
@@ -209,7 +209,7 @@ export function ApprovalsPage() {
               <dt>Lớp/Khoa</dt><dd>{userOf(open.userId)!.role === 'HSSV' ? userOf(open.userId)!.className : userOf(open.userId)!.dept}</dd>
               <dt>SĐT</dt><dd>{userOf(open.userId)!.phone}</dd>
               <dt>Tên sách</dt><dd>{open.bookTitle}</dd>
-              <dt>Vị trí</dt><dd>{open.bookLocation}</dd>
+              <dt>Cột</dt><dd>{open.bookLocation}</dd>
               <dt>Ngày mượn</dt><dd>{fmtDate(open.borrowDate)}</dd>
               <dt>Hạn trả</dt><dd>{fmtDate(open.dueDate)}</dd>
               <dt>Ngày yêu cầu</dt><dd>{fmtDate((open.returnRequestedAt ?? open.requestedAt).slice(0, 10))}</dd>

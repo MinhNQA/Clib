@@ -39,9 +39,9 @@ export function Badge({ children }: { children: ReactNode }) {
   const text = String(children);
   let tone = 'neutral';
   if (/^(Chờ duyệt|Chờ)/.test(text)) tone = 'warn';
-  else if (/^(Đã duyệt|Đã trả|Còn \d+ bản)/.test(text)) tone = 'ok';
+  else if (/^(Đã duyệt|Đã trả|Còn \d+)/.test(text)) tone = 'ok';
   else if (/^(Đang mượn|Sắp đến hạn)/.test(text)) tone = 'info';
-  else if (/^(Từ chối|Bị từ chối|Quá hạn|Bị khóa|Tạm khóa|Hết sách|0 bản|Yêu cầu trả bị từ chối)/.test(text)) tone = 'danger';
+  else if (/^(Từ chối|Bị từ chối|Quá hạn|Bị khóa|Tạm khóa|Hết sách|0 bản|0\/\d+|Yêu cầu trả bị từ chối)/.test(text)) tone = 'danger';
   else if (/^Đã hủy/.test(text)) tone = 'muted';
   return <span className={`badge badge-${tone}`}>{children}</span>;
 }

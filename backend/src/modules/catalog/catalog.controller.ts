@@ -39,7 +39,7 @@ export const catalogController = {
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await catalogService.listBooks({
         search,
-        activeOnly: false,
+        activeOnly: true,
         limit,
         cursor,
       });

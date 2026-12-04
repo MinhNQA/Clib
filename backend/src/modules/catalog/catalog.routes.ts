@@ -9,19 +9,23 @@ export const catalogRouter = Router();
 
 const createBookSchema = z.object({
   body: z.object({
-    title: z.string().min(1),
+    code: z.string().trim().min(1),
+    column: z.string().trim().min(1),
+    title: z.string().trim().min(1),
     type: z.enum(['TEXTBOOK', 'REFERENCE', 'NOVEL', 'OTHER']),
-    location: z.string().min(1),
     totalCopies: z.number().int().min(0),
+    note: z.string().optional(),
   }),
 });
 
 const updateBookSchema = z.object({
   body: z.object({
-    title: z.string().min(1).optional(),
+    code: z.string().trim().min(1).optional(),
+    column: z.string().trim().min(1).optional(),
+    title: z.string().trim().min(1).optional(),
     type: z.enum(['TEXTBOOK', 'REFERENCE', 'NOVEL', 'OTHER']).optional(),
-    location: z.string().min(1).optional(),
     totalCopies: z.number().int().min(0).optional(),
+    note: z.string().optional(),
     active: z.boolean().optional(),
   }),
 });
@@ -30,7 +34,7 @@ catalogRouter.get('/books', authenticate, catalogController.listPublic);
 catalogRouter.get(
   '/staff/books',
   authenticate,
-  authorize('TT', 'PHT'),
+  authorize('TT', 'PHT', 'AD'),
   catalogController.listStaff
 );
 catalogRouter.post(

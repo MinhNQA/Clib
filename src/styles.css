@@ -123,6 +123,9 @@ td.actions .btn { margin-right: 6px; }
 .muted { color: var(--ink-2); font-size: 13px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .book-ico { width: 36px; height: 36px; border-radius: 8px; background: #f0f0f2; display: inline-grid; place-items: center; margin-right: 10px; vertical-align: middle; }
+.book-code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 700; font-size: 13px; background: #f4f4f6; border: 1px solid var(--line); padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+.book-col { font-weight: 600; white-space: nowrap; }
+.book-note { color: var(--ink-2); font-size: 13px; max-width: 260px; display: inline-block; overflow-wrap: anywhere; }
 .thumb { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; background: #e5e5e8; display: inline-block; vertical-align: middle; }
 .warn-text { color: var(--danger-ink); font-weight: 700; }
 

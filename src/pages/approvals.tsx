@@ -63,29 +63,29 @@ export function ApprovalsPage() {
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  const approve = (l: Loan) => {
-    const r = l.status === 'Chờ duyệt trả' ? approveReturn(l.id) : approveLoan(l.id);
+  const approve = async (l: Loan) => {
+    const r = l.status === 'Chờ duyệt trả' ? await approveReturn(l.id) : await approveLoan(l.id);
     toast(r.ok ? (l.status === 'Chờ duyệt trả' ? 'Đã xác nhận trả sách' : 'Đã duyệt mượn sách') : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
     if (r.ok) setOpen(null);
   };
 
-  const doReject = () => {
+  const doReject = async () => {
     if (!open) return;
     const err = validateReason(reason);
     if (err) return toast(err, 'error');
-    const r = open.status === 'Chờ duyệt trả' ? rejectReturn(open.id, reason) : rejectLoan(open.id, reason);
+    const r = open.status === 'Chờ duyệt trả' ? await rejectReturn(open.id, reason) : await rejectLoan(open.id, reason);
     toast(r.ok ? 'Đã từ chối, người mượn sẽ được thông báo' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
     if (r.ok) { setOpen(null); setReason(''); setMode('view'); }
   };
 
-  const bulkApprove = () => {
+  const bulkApprove = async () => {
     let n = 0;
-    sel.forEach((id) => {
+    for (const id of sel) {
       const l = state.loans.find((x) => x.id === id);
-      if (!l) return;
-      const r = l.status === 'Chờ duyệt trả' ? approveReturn(id) : approveLoan(id);
+      if (!l) continue;
+      const r = l.status === 'Chờ duyệt trả' ? await approveReturn(id) : await approveLoan(id);
       if (r.ok) n++;
-    });
+    }
     setSel(new Set());
     setBulkOpen(false);
     toast(`Đã phê duyệt ${n} yêu cầu`, 'ok');
@@ -133,7 +133,7 @@ export function ApprovalsPage() {
               <thead>
                 <tr>
                   {showCheck && <th><input type="checkbox" style={{ width: 'auto' }} checked={allOn} onChange={() => setSel(allOn ? new Set() : new Set(slice.map((l) => l.id)))} aria-label="Chọn tất cả" /></th>}
-                  <th>Người mượn</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th><th>Tên sách</th><th>Vị trí</th>
+                  <th>Người mượn</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th><th>Tên sách</th><th>Cột</th>
                   <th>Ngày mượn</th><th>Hạn trả</th><th>Ngày yêu cầu</th><th>Ngày trễ</th><th>Thao tác</th>
                 </tr>
               </thead>
@@ -209,7 +209,7 @@ export function ApprovalsPage() {
               <dt>Lớp/Khoa</dt><dd>{userOf(open.userId)!.role === 'HSSV' ? userOf(open.userId)!.className : userOf(open.userId)!.dept}</dd>
               <dt>SĐT</dt><dd>{userOf(open.userId)!.phone}</dd>
               <dt>Tên sách</dt><dd>{open.bookTitle}</dd>
-              <dt>Vị trí</dt><dd>{open.bookLocation}</dd>
+              <dt>Cột</dt><dd>{open.bookLocation}</dd>
               <dt>Ngày mượn</dt><dd>{fmtDate(open.borrowDate)}</dd>
               <dt>Hạn trả</dt><dd>{fmtDate(open.dueDate)}</dd>
               <dt>Ngày yêu cầu</dt><dd>{fmtDate((open.returnRequestedAt ?? open.requestedAt).slice(0, 10))}</dd>
@@ -267,16 +267,16 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
   const maskCCCD = (c: string) => `•••••••${c.slice(-4)}`;
   const borrowCount = (u: User) => userOpenLoans(state, u.id).length;
 
-  const doApprove = () => {
+  const doApprove = async () => {
     if (!pick) return;
-    const r = approveAccount(pick.id);
+    const r = await approveAccount(pick.id);
     setConfirmApprove(false);
     toast(r.ok ? 'Đã duyệt tài khoản' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
     if (r.ok) setPick(null);
   };
-  const doReject = () => {
+  const doReject = async () => {
     if (!pick) return;
-    const r = rejectAccount(pick.id, reason);
+    const r = await rejectAccount(pick.id, reason);
     toast(r.ok ? 'Đã từ chối, người đăng ký sẽ được thông báo' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
     if (r.ok) { setPick(null); setReason(''); setMode('view'); }
   };
