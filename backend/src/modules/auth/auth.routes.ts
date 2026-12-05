@@ -20,6 +20,16 @@ const loginLimiter = rateLimit({
   },
 });
 
+const avatarRefSchema = z
+  .string()
+  .max(7_500_000, 'Image payload is too large')
+  .refine(
+    (v) => /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(v),
+    'Avatar must be a valid JPG or PNG data URL'
+  )
+  .nullable()
+  .optional();
+
 const registerSchema = z.object({
   body: z.object({
     name: z.string().min(2),
@@ -30,6 +40,7 @@ const registerSchema = z.object({
     className: z.string().optional(),
     birthYear: z.number().int().optional(),
     department: z.string().optional(),
+    avatarRef: avatarRefSchema,
   }),
 });
 
@@ -43,9 +54,13 @@ const loginSchema = z.object({
 const profileSchema = z.object({
   body: z.object({
     name: z.string().min(2).optional(),
+    phone: z.string().min(8).optional(),
+    cccd: z.string().min(9).optional(),
     className: z.string().optional(),
     department: z.string().optional(),
     birthYear: z.number().int().optional(),
+    avatarRef: avatarRefSchema,
+    resubmit: z.boolean().optional(),
   }),
 });
 

@@ -4,6 +4,7 @@ import { useStore, isOverdue, lateDays, userOpenLoans } from '../store/store';
 import type { Loan, User } from '../types';
 import { BORROWER_ROLES, OPEN_LOAN_STATUSES, ROLE_LABEL } from '../types';
 import { Badge, Button, Dialog, Empty, PAGE_SIZE, PageHeader, Pager, ReasonInput, Tabs } from '../components/ui';
+import { ExcelImportDialog } from '../components/ExcelImportDialog';
 import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
 import { normalize } from '../lib/text';
@@ -237,7 +238,14 @@ export function ApprovalsPage() {
 
 // ---------- Thành viên (SCR-23 chỉ xem / SCR-31 Phó hiệu trưởng duyệt) ----------
 export function MembersPage({ canApprove }: { canApprove: boolean }) {
-  const { state, approveAccount, rejectAccount } = useStore();
+  const {
+    state,
+    approveAccount,
+    rejectAccount,
+    bulkRejectAccounts,
+    exportAccountsExcel,
+    importAccountsExcel,
+  } = useStore();
   const toast = useToast();
   const [tab, setTab] = useState<'Chờ duyệt' | 'Đã duyệt' | 'Bị từ chối' | 'all'>(canApprove ? 'Chờ duyệt' : 'all');
   const [q, setQ] = useState('');
@@ -249,6 +257,12 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
   const [mode, setMode] = useState<'view' | 'reject'>('view');
   const [reason, setReason] = useState('');
   const [confirmApprove, setConfirmApprove] = useState(false);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkReason, setBulkReason] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
 
   const members = state.users.filter((u) => u.role !== 'AD' && u.role !== 'PHT' && u.role !== 'TT');
   const rows = members.filter((u) => {
@@ -263,8 +277,17 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const cnt = (s: User['status']) => members.filter((u) => u.status === s).length;
+  const showBulkCheck = canApprove && tab === 'Chờ duyệt';
+  const allOn = slice.length > 0 && slice.every((u) => sel.has(u.id));
+  const toggleSel = (id: string) =>
+    setSel((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
-  const maskCCCD = (c: string) => `•••••••${c.slice(-4)}`;
+  const maskCCCD = (c: string) => (c ? `•••••••${c.slice(-4)}` : '— (đã mã hóa)');
   const borrowCount = (u: User) => userOpenLoans(state, u.id).length;
 
   const doApprove = async () => {
@@ -276,18 +299,74 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
   };
   const doReject = async () => {
     if (!pick) return;
+    const err = validateReason(reason);
+    if (err) return toast(err, 'error');
     const r = await rejectAccount(pick.id, reason);
     toast(r.ok ? 'Đã từ chối, người đăng ký sẽ được thông báo' : r.error ?? 'Lỗi', r.ok ? 'ok' : 'error');
     if (r.ok) { setPick(null); setReason(''); setMode('view'); }
   };
 
+  const doBulkReject = async () => {
+    const err = validateReason(bulkReason);
+    if (err) return toast(err, 'error');
+    const ids = Array.from(sel);
+    setBulkBusy(true);
+    const r = await bulkRejectAccounts(ids, bulkReason);
+    setBulkBusy(false);
+    if (!r.ok) {
+      toast(r.error ?? 'Không thể từ chối hàng loạt', 'error');
+      return;
+    }
+    setSel(new Set());
+    setBulkReason('');
+    setBulkOpen(false);
+    toast(`Đã từ chối ${r.updatedCount ?? ids.length} hồ sơ, người đăng ký sẽ được thông báo`, 'ok');
+  };
+
+  const handleExport = async () => {
+    setExportBusy(true);
+    const r = await exportAccountsExcel();
+    setExportBusy(false);
+    toast(r.ok ? 'Đã xuất danh sách tài khoản ra Excel' : r.error ?? 'Không thể xuất Excel', r.ok ? 'ok' : 'error');
+  };
+
+  const selectedNames = members
+    .filter((u) => sel.has(u.id))
+    .map((u) => u.name);
+
   return (
     <>
-      <PageHeader title={canApprove ? 'Quản lý thành viên' : 'Thành viên'} />
+      <PageHeader
+        title={canApprove ? 'Quản lý thành viên' : 'Thành viên'}
+        actions={
+          canApprove && (
+            <>
+              {showBulkCheck && (
+                <Button
+                  variant="danger"
+                  disabled={sel.size === 0}
+                  onClick={() => {
+                    setBulkReason('');
+                    setBulkOpen(true);
+                  }}
+                >
+                  ✕ Từ chối hàng loạt ({sel.size})
+                </Button>
+              )}
+              <Button variant="outline" disabled={exportBusy} onClick={handleExport}>
+                {exportBusy ? 'Đang xuất…' : '⬇ Xuất Excel'}
+              </Button>
+              <Button variant="outline" onClick={() => setImportOpen(true)}>
+                ⬆ Nhập Excel
+              </Button>
+            </>
+          )
+        }
+      />
       {canApprove && (
         <Tabs
           value={tab as 'Chờ duyệt'}
-          onChange={(k) => { setTab(k); setPage(1); }}
+          onChange={(k) => { setTab(k); setPage(1); setSel(new Set()); }}
           items={[
             { key: 'Chờ duyệt', label: 'Chờ duyệt', count: cnt('Chờ duyệt') },
             { key: 'Đã duyệt', label: 'Đã duyệt', count: cnt('Đã duyệt') },
@@ -314,6 +393,19 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
             <table>
               <thead>
                 <tr>
+                  {showBulkCheck && (
+                    <th>
+                      <input
+                        type="checkbox"
+                        style={{ width: 'auto' }}
+                        checked={allOn}
+                        onChange={() =>
+                          setSel(allOn ? new Set() : new Set(slice.map((u) => u.id)))
+                        }
+                        aria-label="Chọn tất cả hồ sơ trên trang"
+                      />
+                    </th>
+                  )}
                   <th>Họ tên</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th>
                   <th>Trạng thái</th><th>Ngày đăng ký</th>
                   {!canApprove && <th className="num">Số sách đang mượn</th>}
@@ -323,6 +415,17 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
               <tbody>
                 {slice.map((u) => (
                   <tr key={u.id} className="row-click" onClick={() => { setPick(u); setMode('view'); setReason(''); }}>
+                    {showBulkCheck && (
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          style={{ width: 'auto' }}
+                          checked={sel.has(u.id)}
+                          onChange={() => toggleSel(u.id)}
+                          aria-label={`Chọn ${u.name}`}
+                        />
+                      </td>
+                    )}
                     <td>
                       {u.avatar ? <img className="thumb" src={u.avatar} alt="" /> : <span className="thumb" aria-hidden />}{' '}
                       {u.name}
@@ -380,7 +483,7 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
               <dt>{pick.role === 'HSSV' ? 'Lớp' : 'Khoa'}</dt><dd>{pick.role === 'HSSV' ? pick.className : pick.dept}</dd>
               {pick.role === 'HSSV' && <><dt>Năm sinh</dt><dd>{pick.birthYear}</dd></>}
               <dt>SĐT</dt><dd>{pick.phone}</dd>
-              <dt>Số CCCD</dt><dd>{canApprove ? pick.cccd : maskCCCD(pick.cccd)}</dd>
+              <dt>Số CCCD</dt><dd>{canApprove ? (pick.cccd || '— (đã mã hóa)') : maskCCCD(pick.cccd)}</dd>
               <dt>Ngày đăng ký</dt><dd>{fmtDate(pick.createdAt.slice(0, 10))}</dd>
               {pick.rejectReason && <><dt>Lý do từ chối</dt><dd>{pick.rejectReason}</dd></>}
             </dl>
@@ -404,6 +507,52 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
       >
         <p>Tài khoản sẽ được mở chức năng mượn/trả và nhận thông báo.</p>
       </Dialog>
+
+      <Dialog
+        open={bulkOpen}
+        danger
+        title={`Từ chối hàng loạt (${sel.size} hồ sơ)`}
+        onClose={() => setBulkOpen(false)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setBulkOpen(false)}>
+              Hủy
+            </Button>
+            <Button
+              variant="danger"
+              disabled={bulkBusy || !!validateReason(bulkReason)}
+              onClick={doBulkReject}
+            >
+              {bulkBusy ? 'Đang xử lý…' : `Xác nhận từ chối (${sel.size})`}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0 }}>
+          Các hồ sơ đã chọn sẽ chuyển sang trạng thái <strong>Bị từ chối</strong> và người đăng ký sẽ nhận thông báo kèm lý do chung bên dưới.
+        </p>
+        {selectedNames.length > 0 && (
+          <div className="hint-line">
+            Đã chọn: {selectedNames.slice(0, 5).join(', ')}
+            {selectedNames.length > 5 ? ` (+${selectedNames.length - 5} hồ sơ khác)` : ''}
+          </div>
+        )}
+        <ReasonInput
+          value={bulkReason}
+          onChange={setBulkReason}
+          label="Lý do từ chối chung"
+        />
+      </Dialog>
+
+      <ExcelImportDialog
+        open={importOpen}
+        title="Nhập tài khoản từ Excel"
+        description="Tải lên tệp .xlsx để thêm mới hoặc cập nhật tài khoản người mượn (HSSV, CB, NV, GV)."
+        columnsHint="Mã tài khoản (tùy chọn), Họ tên*, Vai trò*, Lớp/Năm sinh (HSSV) hoặc Khoa/Đơn vị (CB/NV/GV), SĐT*, Số CCCD* (khi tạo mới), Trạng thái, Lý do từ chối, Mật khẩu"
+        onClose={() => setImportOpen(false)}
+        onDownloadTemplate={() => exportAccountsExcel({ template: true })}
+        onImport={(file) => importAccountsExcel(file)}
+      />
     </>
   );
 }

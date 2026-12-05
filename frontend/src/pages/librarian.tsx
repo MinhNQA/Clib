@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useStore, available, isOverdue, openCount } from '../store/store';
 import type { Book, BookInput } from '../types';
 import { Badge, Button, Dialog, Empty, Field, Kpi, PAGE_SIZE, PageHeader, Pager } from '../components/ui';
+import { ExcelImportDialog } from '../components/ExcelImportDialog';
 import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
 import { normalize } from '../lib/text';
@@ -217,17 +218,58 @@ export function BookCatalogSection({
 }
 
 // ---------- Quản lý sách (SCR-21 Thủ thư / SCR-32 PHT & Admin chỉ xem) ----------
-export function BooksPage({ editable }: { editable: boolean }) {
-  const { state, addBook, updateBook, deleteBook } = useStore();
+export function BooksPage({
+  editable,
+  canExcel = false,
+}: {
+  editable: boolean;
+  canExcel?: boolean;
+}) {
+  const {
+    state,
+    addBook,
+    updateBook,
+    deleteBook,
+    exportBooksExcel,
+    importBooksExcel,
+  } = useStore();
   const toast = useToast();
   const [editing, setEditing] = useState<Book | 'new' | null>(null);
   const [del, setDel] = useState<Book | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+
+  const handleExport = async () => {
+    setExportBusy(true);
+    const r = await exportBooksExcel();
+    setExportBusy(false);
+    toast(
+      r.ok ? 'Đã xuất danh mục sách ra Excel' : r.error ?? 'Không thể xuất Excel',
+      r.ok ? 'ok' : 'error'
+    );
+  };
 
   return (
     <>
       <PageHeader
-        title={editable ? 'Quản lý sách' : 'Quản lý sách (Chỉ xem)'}
-        actions={editable && <Button onClick={() => setEditing('new')}>+ Thêm sách</Button>}
+        title={editable ? 'Quản lý sách' : canExcel ? 'Danh mục sách' : 'Quản lý sách (Chỉ xem)'}
+        actions={
+          (editable || canExcel) && (
+            <>
+              {canExcel && (
+                <>
+                  <Button variant="outline" disabled={exportBusy} onClick={handleExport}>
+                    {exportBusy ? 'Đang xuất…' : '⬇ Xuất Excel'}
+                  </Button>
+                  <Button variant="outline" onClick={() => setImportOpen(true)}>
+                    ⬆ Nhập Excel
+                  </Button>
+                </>
+              )}
+              {editable && <Button onClick={() => setEditing('new')}>+ Thêm sách</Button>}
+            </>
+          )
+        }
       />
 
       <BookCatalogSection
@@ -299,6 +341,18 @@ export function BooksPage({ editable }: { editable: boolean }) {
           </div>
         )}
       </Dialog>
+
+      {canExcel && (
+        <ExcelImportDialog
+          open={importOpen}
+          title="Nhập danh mục sách từ Excel"
+          description="Tải lên tệp .xlsx để thêm sách mới hoặc cập nhật thông tin đầu sách hiện có (khớp theo Mã sách)."
+          columnsHint="Cột*, Mã sách*, Tên sách*, Loại sách* (Giáo trình / Tham khảo / Tiểu thuyết / Khác), Số lượng*, Ghi chú"
+          onClose={() => setImportOpen(false)}
+          onDownloadTemplate={() => exportBooksExcel({ template: true })}
+          onImport={(file) => importBooksExcel(file)}
+        />
+      )}
     </>
   );
 }

@@ -18,6 +18,8 @@ export const openApiSpec = {
       get: { summary: 'List catalog (TT, PHT, AD)' },
       post: { summary: 'Create book title (TT)' },
     },
+    '/staff/books/export': { get: { summary: 'Export books or sample template to Excel (PHT, TT)' } },
+    '/staff/books/import': { post: { summary: 'Import books from Excel (PHT, TT)' } },
     '/staff/books/{id}': { patch: { summary: 'Update book title (TT)' } },
     '/loans': { post: { summary: 'Create borrow request (approved borrower)' } },
     '/loans/me': { get: { summary: 'List own loans' } },
@@ -29,6 +31,9 @@ export const openApiSpec = {
     '/staff/loans/{id}/return/approve': { post: { summary: 'Confirm physical return (TT)' } },
     '/staff/loans/{id}/return/reject': { post: { summary: 'Reject return request (TT)' } },
     '/staff/accounts': { get: { summary: 'List accounts for review (PHT, AD)' } },
+    '/staff/accounts/export': { get: { summary: 'Export borrower accounts or sample template to Excel (PHT, AD)' } },
+    '/staff/accounts/import': { post: { summary: 'Import borrower accounts from Excel (PHT, AD)' } },
+    '/staff/accounts/bulk-review': { post: { summary: 'Bulk approve or decline pending accounts (PHT, AD)' } },
     '/staff/accounts/{id}/review': { post: { summary: 'Approve or reject account (PHT, AD)' } },
     '/admin/users': {
       get: { summary: 'List all users (AD)' },

@@ -85,6 +85,19 @@ async function request<T>(
   return body as T;
 }
 
+function parseFilename(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return fallback;
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path, { method: 'GET' }),
   post: <T>(path: string, body?: unknown) =>
@@ -97,4 +110,64 @@ export const api = {
       method: 'PATCH',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }),
+  upload: async <T>(path: string, formData: FormData): Promise<T> => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      body: formData,
+      credentials: 'include',
+    });
+
+    let body: ApiErrorBody & { data?: unknown } = {};
+    try {
+      body = (await res.json()) as ApiErrorBody & { data?: unknown };
+    } catch {
+      // Empty or non-JSON response
+    }
+
+    if (!res.ok) {
+      const code = body.error?.code || `HTTP_${res.status}`;
+      const friendlyMessage =
+        ERROR_MESSAGES_VI[code] ||
+        body.error?.message ||
+        'Đã xảy ra lỗi khi tải tệp lên máy chủ.';
+      throw new ApiError(res.status, code, friendlyMessage);
+    }
+
+    return body as T;
+  },
+  download: async (path: string, fallbackFilename: string): Promise<void> => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+
+    if (!res.ok) {
+      let body: ApiErrorBody = {};
+      try {
+        body = (await res.json()) as ApiErrorBody;
+      } catch {
+        // Ignore non-JSON error
+      }
+      const code = body.error?.code || `HTTP_${res.status}`;
+      const friendlyMessage =
+        ERROR_MESSAGES_VI[code] ||
+        body.error?.message ||
+        'Không thể tải xuống tệp Excel.';
+      throw new ApiError(res.status, code, friendlyMessage);
+    }
+
+    const blob = await res.blob();
+    const filename = parseFilename(
+      res.headers.get('Content-Disposition'),
+      fallbackFilename
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
 };

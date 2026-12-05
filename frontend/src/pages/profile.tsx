@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useStore } from '../store/store';
 import { Badge, Button, Field, PageHeader, PasswordInput } from '../components/ui';
 import { useToast } from '../components/shell';
@@ -30,14 +30,16 @@ export function ProfilePage() {
             {me.role === 'HSSV' && <><dt>Lớp</dt><dd>{me.className}</dd><dt>Năm sinh</dt><dd>{me.birthYear}</dd></>}
             {me.role !== 'HSSV' && me.dept && <><dt>Khoa/Đơn vị</dt><dd>{me.dept}</dd></>}
           </dl>
-          <div className="muted">CCCD và vai trò chỉ có thể chỉnh sửa khi hồ sơ bị từ chối.</div>
+          <div className="muted">Ảnh chân dung, SĐT và CCCD có thể chỉnh sửa và gửi duyệt lại khi hồ sơ bị từ chối.</div>
           {me.status === 'Bị từ chối' && me.rejectReason && (
             <div className="error-banner">Lý do từ chối: {me.rejectReason}</div>
           )}
         </div>
 
         <div className="stack">
-          {me.status === 'Bị từ chối' && <ResubmitForm key={me.id} onDone={() => toast('Đã gửi lại hồ sơ, chờ duyệt', 'ok')} />}
+          {me.status === 'Bị từ chối' && (BORROWER_ROLES as Role[]).includes(me.role) && (
+            <ResubmitForm key={me.id} onDone={() => toast('Đã gửi lại hồ sơ, chờ duyệt', 'ok')} />
+          )}
           {(BORROWER_ROLES as Role[]).includes(me.role) || ['TT', 'PHT'].includes(me.role) ? (
             <PasswordForm key={`pw-${me.id}`} onDone={() => toast('Đã đổi mật khẩu', 'ok')} changePassword={changePassword} />
           ) : (
@@ -95,6 +97,7 @@ function PasswordForm({
 
 function ResubmitForm({ onDone }: { onDone: () => void }) {
   const { me, resubmitAccount } = useStore();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [cccd, setCccd] = useState(me?.cccd ?? '');
   const [phone, setPhone] = useState(me?.phone ?? '');
   const [className, setClassName] = useState(me?.className ?? '');
@@ -103,42 +106,97 @@ function ResubmitForm({ onDone }: { onDone: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [avatar, setAvatar] = useState<string | null>(null);
   const [errs, setErrs] = useState<Record<string, string>>({});
+  const [formErr, setFormErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   if (!me) return null;
+
+  const requireCccd = Boolean(me.cccd);
+  const displayAvatar = avatar ?? me.avatar;
 
   const onFile = async (f: File | null) => {
     setFile(f);
+    if (!f) {
+      setAvatar(null);
+      setErrs((s) => {
+        const next = { ...s };
+        delete next.avatar;
+        return next;
+      });
+      return;
+    }
     const err = validateImage(f);
-    setErrs((s) => ({ ...s, avatar: err ?? '' }));
-    if (f && !err) setAvatar(await readAsDataURL(f));
+    if (err) {
+      setAvatar(null);
+      setErrs((s) => ({ ...s, avatar: err }));
+      return;
+    }
+    setErrs((s) => {
+      const next = { ...s };
+      delete next.avatar;
+      return next;
+    });
+    setAvatar(await readAsDataURL(f));
+  };
+
+  const clearNewImage = () => {
+    setFile(null);
+    setAvatar(null);
+    setErrs((s) => {
+      const next = { ...s };
+      delete next.avatar;
+      return next;
+    });
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    setFormErr(null);
     const er: Record<string, string> = {};
-    const c = validateCCCD(cccd); if (c) er.cccd = c;
+    if (requireCccd || cccd.trim().length > 0) {
+      const c = validateCCCD(cccd.trim());
+      if (c) er.cccd = c;
+    }
     const p = validatePhone(phone); if (p) er.phone = p;
     if (me.role === 'HSSV') {
       if (!className.trim()) er.className = 'Vui lòng nhập lớp';
       const b = validateBirthYear(birth); if (b) er.birth = b;
     } else if (!dept) er.dept = 'Vui lòng chọn khoa/đơn vị';
+    if (errs.avatar) er.avatar = errs.avatar;
     setErrs(er);
     if (Object.keys(er).length) return;
+
+    setBusy(true);
     const result = await resubmitAccount(me.id, {
-      cccd: cccd.trim(),
+      ...(cccd.trim() ? { cccd: cccd.trim() } : {}),
       phone,
       className: me.role === 'HSSV' ? className.trim() : undefined,
       birthYear: me.role === 'HSSV' ? Number(birth) : undefined,
       dept: me.role !== 'HSSV' ? dept : undefined,
       avatar: avatar ?? me.avatar,
     });
-    if (!result.ok) return setErrs({ cccd: result.error ?? 'Không thể gửi lại hồ sơ.' });
+    setBusy(false);
+    if (!result.ok) {
+      setFormErr(result.error ?? 'Không thể gửi lại hồ sơ.');
+      return;
+    }
     onDone();
   };
 
   return (
     <form className="card stack" onSubmit={submit} noValidate>
       <div className="card-title" style={{ marginBottom: 0 }}>Sửa hồ sơ và gửi duyệt lại</div>
-      <Field label="Số CCCD" required error={errs.cccd} hint="Dùng để đăng nhập; gồm đúng 12 chữ số">
+      {formErr && <div className="error-banner" role="alert">{formErr}</div>}
+      <Field
+        label="Số CCCD"
+        required={requireCccd}
+        error={errs.cccd}
+        hint={
+          requireCccd
+            ? 'Dùng để đăng nhập; gồm đúng 12 chữ số'
+            : 'Để trống nếu giữ nguyên số CCCD cũ; nhập 12 chữ số nếu muốn đổi'
+        }
+      >
         <input inputMode="numeric" maxLength={12} value={cccd} onChange={(e) => setCccd(e.target.value.replace(/\D/g, ''))} />
       </Field>
       <Field label="SĐT" required error={errs.phone}><input inputMode="numeric" maxLength={10} value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))} /></Field>
@@ -155,14 +213,38 @@ function ResubmitForm({ onDone }: { onDone: () => void }) {
           </select>
         </Field>
       )}
-      <Field label="Ảnh chân dung (chọn nếu muốn đổi)" error={errs.avatar} hint="JPG hoặc PNG, tối đa 5 MB">
+      <Field label="Ảnh chân dung (tải lên ảnh mới nếu bị từ chối do ảnh)" error={errs.avatar} hint="JPG hoặc PNG, tối đa 5 MB">
         <div className="avatar-pick">
-          {avatar && <img src={avatar} alt="Ảnh mới" />}
-          <input type="file" accept="image/jpeg,image/png" onChange={(e) => onFile(e.target.files?.[0] ?? null)} />
+          {displayAvatar ? (
+            <img src={displayAvatar} alt={avatar ? 'Ảnh mới' : 'Ảnh hiện tại'} />
+          ) : (
+            <span className="thumb" style={{ width: 72, height: 72 }} aria-hidden />
+          )}
+          <div className="stack" style={{ gap: 6, flex: 1 }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png"
+              onChange={(e) => onFile(e.target.files?.[0] ?? null)}
+            />
+            <div className="hint-line">
+              {avatar ? 'Ảnh mới đã chọn (sẽ cập nhật khi gửi duyệt lại)' : me.avatar ? 'Đang dùng ảnh hiện tại' : 'Chưa có ảnh chân dung'}
+              {avatar && (
+                <>
+                  {' · '}
+                  <button type="button" className="link" onClick={clearNewImage}>
+                    Hủy chọn ảnh mới
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         </div>
       </Field>
-      {file && !errs.avatar && <div className="hint-line">Đã chọn: {file.name}</div>}
-      <Button type="submit">Gửi duyệt lại</Button>
+      {file && !errs.avatar && <div className="hint-line">Đã chọn tệp: {file.name}</div>}
+      <Button type="submit" disabled={busy || !!errs.avatar}>
+        {busy ? 'Đang gửi…' : 'Gửi duyệt lại'}
+      </Button>
     </form>
   );
 }

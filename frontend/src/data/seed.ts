@@ -25,6 +25,9 @@ export const SEED_USERS: User[] = [
       ...(role === 'HSSV' ? { className: `CNTT-K${44 + (i % 4)}`, birthYear: 2002 + (i % 6) } : { dept: ['Khoa CNTT', 'Khoa Kinh tế', 'Phòng Đào tạo'][i % 3] }),
       avatar: null,
       status,
+      ...(status === 'Bị từ chối'
+        ? { rejectReason: 'Ảnh chân dung bị mờ, vui lòng tải lại ảnh rõ nét.' }
+        : {}),
       consentAt: `2026-11-${String(10 + (i % 18)).padStart(2, '0')}T08:00:00`,
       createdAt: `2026-11-${String(10 + (i % 18)).padStart(2, '0')}T08:00:00`,
     };

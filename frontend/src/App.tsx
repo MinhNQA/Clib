@@ -38,7 +38,7 @@ export default function App() {
           <Route path="/quan-ly-sach" element={<RequireRole roles={['TT']}><BooksPage editable /></RequireRole>} />
           <Route path="/phe-duyet" element={<RequireRole roles={['TT']}><ApprovalsPage /></RequireRole>} />
           <Route path="/thanh-vien" element={<RequireRole roles={['TT', 'PHT']}><MembersPageRoute /></RequireRole>} />
-          <Route path="/sach-xem" element={<RequireRole roles={['PHT', 'AD']}><BooksPage editable={false} /></RequireRole>} />
+          <Route path="/sach-xem" element={<RequireRole roles={['PHT', 'AD']}><BooksViewRoute /></RequireRole>} />
           <Route path="/nhat-ky" element={<RequireRole roles={['AD']}><LogsPage /></RequireRole>} />
           <Route path="/phan-quyen" element={<RequireRole roles={['AD']}><PermissionsPage /></RequireRole>} />
           <Route path="/ho-so" element={<ProfilePage />} />
@@ -52,6 +52,11 @@ export default function App() {
 function MembersPageRoute() {
   const { me } = useStore();
   return <MembersPage canApprove={me?.role === 'PHT'} />;
+}
+
+function BooksViewRoute() {
+  const { me } = useStore();
+  return <BooksPage editable={false} canExcel={me?.role === 'PHT'} />;
 }
 
 // Khung ứng dụng kèm bảng demo (chỉ dữ liệu giả, nhãn rõ ràng).

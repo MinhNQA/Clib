@@ -6,7 +6,7 @@ export const accountsController = {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const status = req.query.status as AccountStatus | undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 100);
+      const limit = Math.min(Number(req.query.limit) || 50, 500);
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await accountsService.listForReview(status, limit, cursor);
@@ -27,6 +27,74 @@ export const accountsController = {
         req.user!.role as Role
       );
       res.json({ data: user });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async bulkReview(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const { userIds, decision, reason } = req.body;
+      const result = await accountsService.bulkReviewAccounts(
+        userIds,
+        decision,
+        reason,
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async exportExcel(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const status = req.query.status as AccountStatus | undefined;
+      const template = req.query.template === 'true';
+      const buffer = await accountsService.exportAccountsExcel({
+        status,
+        template,
+        actorId: req.user!.userId,
+        actorRole: req.user!.role as Role,
+      });
+      const filename = template
+        ? 'mau-nhap-tai-khoan-clib.xlsx'
+        : 'tai-khoan-clib.xlsx';
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${filename}"`
+      );
+      res.send(buffer);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async importExcel(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const summary = await accountsService.importAccountsExcel(
+        req.file!.buffer,
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data: summary });
     } catch (err) {
       next(err);
     }

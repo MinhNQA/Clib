@@ -1,9 +1,100 @@
 import bcrypt from 'bcryptjs';
-import { UserModel, Role, AccountStatus } from './user.model.js';
+import mongoose from 'mongoose';
+import { UserModel, Role, AccountStatus, BorrowerRole } from './user.model.js';
 import { Errors } from '../../shared/errors.js';
 import { hashCccd } from '../auth/auth.service.js';
 import { auditService } from '../audit/audit.service.js';
+import { AuditEventModel } from '../audit/audit.model.js';
 import { notificationService } from '../notifications/notification.service.js';
+import { NotificationModel } from '../notifications/notification.model.js';
+import {
+  buildWorkbookBuffer,
+  normalizeHeader,
+  parseFirstSheet,
+  type ExcelColumnDef,
+  type ImportRowError,
+  type ImportSummary,
+} from '../../shared/excel.js';
+
+const BORROWER_ROLES: BorrowerRole[] = ['HSSV', 'CB', 'NV', 'GV'];
+
+const ROLE_TO_VI: Record<Role, string> = {
+  HSSV: 'Học sinh sinh viên',
+  CB: 'Cán bộ',
+  NV: 'Nhân viên',
+  GV: 'Giảng viên',
+  TT: 'Thủ thư',
+  PHT: 'Phó hiệu trưởng',
+  AD: 'Admin',
+};
+
+const ACCOUNT_STATUS_TO_VI: Record<AccountStatus, string> = {
+  PENDING: 'Chờ duyệt',
+  APPROVED: 'Đã duyệt',
+  REJECTED: 'Bị từ chối',
+};
+
+function parseBorrowerRole(raw: string): { role?: BorrowerRole; error?: string } {
+  const key = normalizeHeader(raw);
+  if (!key) return { error: 'Thiếu vai trò' };
+  if (key === 'hssv' || key === 'hoc sinh sinh vien') return { role: 'HSSV' };
+  if (key === 'cb' || key === 'can bo') return { role: 'CB' };
+  if (key === 'nv' || key === 'nhan vien') return { role: 'NV' };
+  if (key === 'gv' || key === 'giang vien') return { role: 'GV' };
+  if (
+    key === 'tt' ||
+    key === 'thu thu' ||
+    key === 'pht' ||
+    key === 'pho hieu truong' ||
+    key === 'ad' ||
+    key === 'admin'
+  ) {
+    return { error: 'PHT chỉ được nhập tài khoản người mượn (HSSV, CB, NV, GV)' };
+  }
+  return { error: `Vai trò không hợp lệ: "${raw}"` };
+}
+
+function parseAccountStatus(raw: string): { status?: AccountStatus; error?: string } {
+  const key = normalizeHeader(raw);
+  if (!key || key === 'cho duyet' || key === 'pending') return { status: 'PENDING' };
+  if (key === 'da duyet' || key === 'approved') return { status: 'APPROVED' };
+  if (key === 'bi tu choi' || key === 'rejected') return { status: 'REJECTED' };
+  if (key === 'bi khoa' || key === 'locked') {
+    return { error: 'Không thể đặt trạng thái Bị khóa khi nhập tài khoản từ Excel' };
+  }
+  return { error: `Trạng thái không hợp lệ: "${raw}"` };
+}
+
+function normalizePhoneCell(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (/^\d{9}$/.test(digits) && !digits.startsWith('0')) {
+    return `0${digits}`;
+  }
+  return digits;
+}
+
+function normalizeCccdCell(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length > 0 && digits.length < 12 && /^\d+$/.test(trimmed)) {
+    return digits.padStart(12, '0');
+  }
+  return digits;
+}
+
+function pickField(values: Record<string, string>, aliases: string[]): string {
+  for (const alias of aliases) {
+    if (values[alias] !== undefined && values[alias] !== '') {
+      return values[alias];
+    }
+  }
+  return '';
+}
+
+function hasHeader(headers: string[], aliases: string[]): boolean {
+  return aliases.some((a) => headers.includes(a));
+}
 
 function sanitize(user: any) {
   const obj = user.toObject ? user.toObject() : { ...user };
@@ -67,6 +158,408 @@ export const accountsService = {
     );
 
     return sanitize(user);
+  },
+
+  async bulkReviewAccounts(
+    userIds: string[],
+    decision: 'APPROVE' | 'REJECT',
+    reason: string | undefined,
+    actorId: string,
+    actorRole: Role
+  ) {
+    const cleanReason = reason?.trim();
+    if (decision === 'REJECT' && (!cleanReason || cleanReason.length < 10)) {
+      throw Errors.validation('Lý do từ chối cần tối thiểu 10 ký tự');
+    }
+
+    const uniqueIds = Array.from(new Set(userIds));
+    const validObjectIds = uniqueIds.filter((id) =>
+      mongoose.Types.ObjectId.isValid(id)
+    );
+
+    const matchedUsers = validObjectIds.length
+      ? await UserModel.find({
+          _id: { $in: validObjectIds },
+          status: 'PENDING',
+          role: { $in: BORROWER_ROLES },
+        })
+          .select('_id')
+          .lean()
+      : [];
+
+    const matchedIds = matchedUsers.map((u) => String(u._id));
+
+    if (matchedIds.length > 0) {
+      if (decision === 'REJECT') {
+        await UserModel.updateMany(
+          { _id: { $in: matchedIds } },
+          { $set: { status: 'REJECTED', rejectReason: cleanReason } }
+        );
+      } else {
+        await UserModel.updateMany(
+          { _id: { $in: matchedIds } },
+          { $set: { status: 'APPROVED' }, $unset: { rejectReason: 1 } }
+        );
+      }
+
+      const now = new Date();
+      await AuditEventModel.insertMany(
+        matchedIds.map((targetId) => ({
+          actorId,
+          actorRole,
+          action: decision === 'APPROVE' ? 'ACCOUNT_APPROVED' : 'ACCOUNT_REJECTED',
+          targetType: 'User',
+          targetId,
+          timestamp: now,
+          reason: decision === 'REJECT' ? cleanReason : undefined,
+        }))
+      );
+
+      await NotificationModel.insertMany(
+        matchedIds.map((recipientId) => ({
+          recipientId,
+          type: decision === 'APPROVE' ? 'ACCOUNT_APPROVED' : 'ACCOUNT_REJECTED',
+          message:
+            decision === 'APPROVE'
+              ? 'Tài khoản của bạn đã được phê duyệt.'
+              : `Tài khoản của bạn bị từ chối: ${cleanReason}`,
+          targetResource: 'account',
+          readAt: null,
+        }))
+      );
+    }
+
+    return {
+      updatedCount: matchedIds.length,
+      skippedCount: uniqueIds.length - matchedIds.length,
+      updatedIds: matchedIds,
+    };
+  },
+
+  async exportAccountsExcel(options: {
+    status?: AccountStatus;
+    template?: boolean;
+    actorId: string;
+    actorRole: Role;
+  }): Promise<Buffer> {
+    const columns: ExcelColumnDef[] = [
+      { header: 'Mã tài khoản', key: 'id', width: 26 },
+      { header: 'Họ tên', key: 'name', width: 26 },
+      { header: 'Vai trò', key: 'role', width: 22 },
+      { header: 'Lớp', key: 'className', width: 16 },
+      { header: 'Năm sinh', key: 'birthYear', width: 12 },
+      { header: 'Khoa/Đơn vị', key: 'department', width: 24 },
+      { header: 'SĐT', key: 'phone', width: 15, numFmt: '@' },
+      { header: 'Số CCCD', key: 'cccd', width: 16, numFmt: '@' },
+      { header: 'Trạng thái', key: 'status', width: 16 },
+      { header: 'Lý do từ chối', key: 'rejectReason', width: 32 },
+      { header: 'Ngày đăng ký', key: 'createdAt', width: 16 },
+    ];
+
+    if (options.template) {
+      columns.push({ header: 'Mật khẩu', key: 'password', width: 16 });
+      const sampleRows = [
+        {
+          id: '',
+          name: 'Nguyễn Minh Khôi',
+          role: 'HSSV',
+          className: 'CNTT-K47',
+          birthYear: 2005,
+          department: '',
+          phone: '0912345678',
+          cccd: '079205001234',
+          status: 'Chờ duyệt',
+          rejectReason: '',
+          createdAt: '',
+          password: 'Password123',
+        },
+        {
+          id: '',
+          name: 'Trần Thu Trang',
+          role: 'GV',
+          className: '',
+          birthYear: '',
+          department: 'Khoa CNTT',
+          phone: '0987654321',
+          cccd: '079190005678',
+          status: 'Đã duyệt',
+          rejectReason: '',
+          createdAt: '',
+          password: '',
+        },
+      ];
+      return buildWorkbookBuffer('TaiKhoan', columns, sampleRows);
+    }
+
+    const query: Record<string, unknown> = {
+      role: { $in: BORROWER_ROLES },
+    };
+    if (options.status) {
+      query.status = options.status;
+    }
+
+    const users = await UserModel.find(query)
+      .select('-passwordHash -cccdHash')
+      .sort({ createdAt: -1, _id: -1 })
+      .lean();
+
+    const rows = users.map((u) => ({
+      id: String(u._id),
+      name: u.name,
+      role: ROLE_TO_VI[u.role as Role] ?? u.role,
+      className: u.className ?? '',
+      birthYear: u.birthYear ?? '',
+      department: u.department ?? '',
+      phone: u.phone,
+      cccd: '',
+      status: u.isLocked
+        ? 'Bị khóa'
+        : ACCOUNT_STATUS_TO_VI[u.status as AccountStatus] ?? u.status,
+      rejectReason: u.rejectReason ?? '',
+      createdAt: u.createdAt ? new Date(u.createdAt).toISOString().slice(0, 10) : '',
+    }));
+
+    await auditService.log({
+      actorId: options.actorId,
+      actorRole: options.actorRole,
+      action: 'ACCOUNTS_EXPORTED',
+      targetType: 'User',
+      targetId: `count:${rows.length}`,
+    });
+
+    return buildWorkbookBuffer('TaiKhoan', columns, rows);
+  },
+
+  async importAccountsExcel(
+    buffer: Buffer,
+    actorId: string,
+    actorRole: Role
+  ): Promise<ImportSummary> {
+    const { headers, rows } = await parseFirstSheet(buffer);
+    if (rows.length === 0) {
+      throw Errors.validation('Tệp Excel không có dữ liệu tài khoản để nhập');
+    }
+
+    const hasName = hasHeader(headers, ['ho ten', 'ho va ten', 'ten', 'name']);
+    const hasPhone = hasHeader(headers, ['sdt', 'so dien thoai', 'dien thoai', 'phone']);
+    const hasRole = hasHeader(headers, ['vai tro', 'role']);
+    if (!hasName || !hasPhone || !hasRole) {
+      throw Errors.validation(
+        'Thiếu cột bắt buộc trong tệp Excel (cần có: Họ tên, SĐT, Vai trò)'
+      );
+    }
+
+    const errors: ImportRowError[] = [];
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    const currentYear = new Date().getFullYear();
+
+    for (const { rowNumber, values } of rows) {
+      const idRaw = pickField(values, ['ma tai khoan', 'ma', 'id']);
+      const name = pickField(values, ['ho ten', 'ho va ten', 'ten', 'name']);
+      const roleRaw = pickField(values, ['vai tro', 'role']);
+      const className = pickField(values, ['lop', 'classname', 'class']);
+      const birthYearRaw = pickField(values, ['nam sinh', 'birthyear']);
+      const department = pickField(values, ['khoa don vi', 'khoa', 'don vi', 'department', 'dept']);
+      const phone = normalizePhoneCell(
+        pickField(values, ['sdt', 'so dien thoai', 'dien thoai', 'phone'])
+      );
+      const cccd = normalizeCccdCell(pickField(values, ['so cccd', 'cccd']));
+      const statusRaw = pickField(values, ['trang thai', 'status']);
+      const rejectReason = pickField(values, ['ly do tu choi', 'rejectreason', 'reason']);
+      const password = pickField(values, ['mat khau', 'password']);
+
+      if (name.length < 2 || name.length > 100) {
+        errors.push({ row: rowNumber, message: 'Họ tên phải từ 2–100 ký tự' });
+        skippedCount++;
+        continue;
+      }
+
+      if (!/^0\d{9}$/.test(phone)) {
+        errors.push({ row: rowNumber, message: 'SĐT phải gồm 10 chữ số, bắt đầu bằng 0' });
+        skippedCount++;
+        continue;
+      }
+
+      const parsedRole = parseBorrowerRole(roleRaw);
+      if (!parsedRole.role) {
+        errors.push({ row: rowNumber, message: parsedRole.error! });
+        skippedCount++;
+        continue;
+      }
+      const role = parsedRole.role;
+
+      const parsedStatus = parseAccountStatus(statusRaw);
+      if (!parsedStatus.status) {
+        errors.push({ row: rowNumber, message: parsedStatus.error! });
+        skippedCount++;
+        continue;
+      }
+      const status = parsedStatus.status;
+
+      if (status === 'REJECTED' && rejectReason.trim().length < 10) {
+        errors.push({
+          row: rowNumber,
+          message: 'Tài khoản trạng thái Bị từ chối cần lý do từ chối tối thiểu 10 ký tự',
+        });
+        skippedCount++;
+        continue;
+      }
+
+      let birthYear: number | undefined;
+      if (role === 'HSSV') {
+        if (!className) {
+          errors.push({ row: rowNumber, message: 'Học sinh sinh viên cần nhập Lớp' });
+          skippedCount++;
+          continue;
+        }
+        if (!/^\d{4}$/.test(birthYearRaw) || Number(birthYearRaw) > currentYear) {
+          errors.push({
+            row: rowNumber,
+            message: 'Năm sinh gồm 4 chữ số và không lớn hơn năm hiện tại',
+          });
+          skippedCount++;
+          continue;
+        }
+        birthYear = Number(birthYearRaw);
+      } else if (!department) {
+        errors.push({ row: rowNumber, message: 'Vai trò CB/NV/GV cần nhập Khoa/Đơn vị' });
+        skippedCount++;
+        continue;
+      }
+
+      if (cccd && !/^\d{12}$/.test(cccd)) {
+        errors.push({ row: rowNumber, message: 'Số CCCD phải gồm đúng 12 chữ số' });
+        skippedCount++;
+        continue;
+      }
+
+      const cccdHash = cccd ? hashCccd(cccd) : undefined;
+
+      let existing = null;
+      if (idRaw) {
+        if (mongoose.Types.ObjectId.isValid(idRaw)) {
+          existing = await UserModel.findById(idRaw);
+        }
+        if (!existing) {
+          existing = await UserModel.findOne({ legacyId: idRaw });
+        }
+      }
+      if (!existing) {
+        existing = await UserModel.findOne({
+          $or: cccdHash ? [{ phone }, { cccdHash }] : [{ phone }],
+        });
+      }
+
+      if (existing) {
+        if (!BORROWER_ROLES.includes(existing.role as BorrowerRole)) {
+          errors.push({
+            row: rowNumber,
+            message: 'Không được phép cập nhật tài khoản nội bộ (TT/PHT/AD)',
+          });
+          skippedCount++;
+          continue;
+        }
+
+        const phoneOwner = await UserModel.findOne({
+          phone,
+          _id: { $ne: existing._id },
+        });
+        if (phoneOwner) {
+          errors.push({ row: rowNumber, message: `SĐT ${phone} đã thuộc tài khoản khác` });
+          skippedCount++;
+          continue;
+        }
+
+        if (cccdHash) {
+          const cccdOwner = await UserModel.findOne({
+            cccdHash,
+            _id: { $ne: existing._id },
+          });
+          if (cccdOwner) {
+            errors.push({ row: rowNumber, message: 'Số CCCD đã thuộc tài khoản khác' });
+            skippedCount++;
+            continue;
+          }
+          existing.cccdHash = cccdHash;
+        }
+
+        existing.name = name;
+        existing.phone = phone;
+        existing.role = role;
+        existing.status = status;
+        existing.rejectReason = status === 'REJECTED' ? rejectReason.trim() : undefined;
+        existing.className = role === 'HSSV' ? className : undefined;
+        existing.birthYear = role === 'HSSV' ? birthYear : undefined;
+        existing.department = role === 'HSSV' ? undefined : department;
+        await existing.save();
+        updatedCount++;
+        continue;
+      }
+
+      if (!cccd || !cccdHash) {
+        errors.push({
+          row: rowNumber,
+          message: 'Tài khoản tạo mới bắt buộc có Số CCCD gồm đúng 12 chữ số',
+        });
+        skippedCount++;
+        continue;
+      }
+
+      let rawPassword = password.trim();
+      let mustChangePassword = false;
+      if (!rawPassword) {
+        rawPassword = 'clib1234';
+        mustChangePassword = true;
+      } else if (
+        rawPassword.length < 8 ||
+        !/[A-Za-z]/.test(rawPassword) ||
+        !/\d/.test(rawPassword)
+      ) {
+        errors.push({
+          row: rowNumber,
+          message: 'Mật khẩu tối thiểu 8 ký tự, phải có cả chữ và số',
+        });
+        skippedCount++;
+        continue;
+      }
+
+      const passwordHash = await bcrypt.hash(rawPassword, 10);
+      await UserModel.create({
+        name,
+        phone,
+        cccdHash,
+        passwordHash,
+        role,
+        status,
+        isLocked: false,
+        className: role === 'HSSV' ? className : undefined,
+        birthYear: role === 'HSSV' ? birthYear : undefined,
+        department: role === 'HSSV' ? undefined : department,
+        rejectReason: status === 'REJECTED' ? rejectReason.trim() : undefined,
+        consentAt: new Date(),
+        mustChangePassword,
+      });
+      createdCount++;
+    }
+
+    await auditService.log({
+      actorId,
+      actorRole,
+      action: 'ACCOUNTS_IMPORTED',
+      targetType: 'User',
+      targetId: `total:${rows.length}`,
+      reason: `Tạo mới: ${createdCount}, Cập nhật: ${updatedCount}, Bỏ qua: ${skippedCount}`,
+    });
+
+    return {
+      totalRows: rows.length,
+      createdCount,
+      updatedCount,
+      skippedCount,
+      errors,
+    };
   },
 
   async adminCreateUser(

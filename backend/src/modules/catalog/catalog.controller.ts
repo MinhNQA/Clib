@@ -11,7 +11,7 @@ export const catalogController = {
     try {
       const search =
         typeof req.query.search === 'string' ? req.query.search : undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 100);
+      const limit = Math.min(Number(req.query.limit) || 50, 500);
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await catalogService.listBooks({
@@ -34,7 +34,7 @@ export const catalogController = {
     try {
       const search =
         typeof req.query.search === 'string' ? req.query.search : undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 100);
+      const limit = Math.min(Number(req.query.limit) || 50, 500);
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await catalogService.listBooks({
@@ -44,6 +44,52 @@ export const catalogController = {
         cursor,
       });
       res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async exportExcel(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const template = req.query.template === 'true';
+      const buffer = await catalogService.exportBooksExcel({
+        template,
+        actorId: req.user!.userId,
+        actorRole: req.user!.role as Role,
+      });
+      const filename = template
+        ? 'mau-nhap-sach-clib.xlsx'
+        : 'danh-muc-sach-clib.xlsx';
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${filename}"`
+      );
+      res.send(buffer);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async importExcel(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const summary = await catalogService.importBooksExcel(
+        req.file!.buffer,
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data: summary });
     } catch (err) {
       next(err);
     }

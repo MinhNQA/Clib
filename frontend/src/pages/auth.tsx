@@ -92,6 +92,7 @@ export function LoginPage() {
           <Button variant="outline" className="btn-sm" onClick={() => quick('TT')}>Thủ thư</Button>
           <Button variant="outline" className="btn-sm" onClick={() => quick('AD')}>Admin</Button>
           <Button variant="outline" className="btn-sm" onClick={() => quick('U3')}>HSSV chờ duyệt</Button>
+          <Button variant="outline" className="btn-sm" onClick={() => quick('U8')}>Người mượn bị từ chối</Button>
         </div>
         <div className="muted" style={{ marginTop: 8 }}>
           Mật khẩu demo: <strong>demo1234</strong>. Tài khoản đang lưu: {state.users.length}.

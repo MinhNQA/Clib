@@ -40,6 +40,13 @@ import {
   type BackendNotificationDto,
   type BackendUserDto,
 } from '../lib/mappers';
+import {
+  exportAccountsExcelDemo,
+  exportBooksExcelDemo,
+  importAccountsExcelDemo,
+  importBooksExcelDemo,
+  type ImportSummary,
+} from '../lib/excel';
 
 export interface State {
   users: User[];
@@ -144,12 +151,27 @@ interface Ctx {
   ) => Promise<Result & { id?: string }>;
   approveAccount: (userId: string) => Promise<Result>;
   rejectAccount: (userId: string, reason: string) => Promise<Result>;
+  bulkRejectAccounts: (
+    userIds: string[],
+    reason: string
+  ) => Promise<Result & { updatedCount?: number; skippedCount?: number }>;
   resubmitAccount: (
     userId: string,
     patch: Partial<
       Pick<User, 'avatar' | 'className' | 'dept' | 'birthYear' | 'phone' | 'cccd'>
     >
   ) => Promise<Result>;
+  exportAccountsExcel: (options?: {
+    status?: string;
+    template?: boolean;
+  }) => Promise<Result>;
+  importAccountsExcel: (
+    file: File
+  ) => Promise<Result & { summary?: ImportSummary }>;
+  exportBooksExcel: (options?: { template?: boolean }) => Promise<Result>;
+  importBooksExcel: (
+    file: File
+  ) => Promise<Result & { summary?: ImportSummary }>;
   setAccountLock: (userId: string, locked: boolean) => Promise<Result>;
   changePassword: (oldPw: string, newPw: string) => Promise<Result>;
   adminSetPassword: (userId: string, newPw: string) => Promise<Result>;
@@ -267,7 +289,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const [booksRes, notifRes, loansRes, accountsRes, logsRes] =
         await Promise.all([
           api.get<{ data: BackendBookDto[] }>(
-            isTT || isPHT || isAD ? '/staff/books?limit=100' : '/books?limit=100'
+            isTT || isPHT || isAD ? '/staff/books?limit=500' : '/books?limit=500'
           ),
           api.get<{ data: BackendNotificationDto[] }>('/notifications?limit=100'),
           isBorrower
@@ -277,7 +299,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               : Promise.resolve({ data: [] as BackendLoanDto[] }),
           isTT || isPHT || isAD
             ? api.get<{ data: BackendUserDto[] }>(
-                isAD ? '/admin/users?limit=100' : '/staff/accounts?limit=100'
+                isAD ? '/admin/users?limit=500' : '/staff/accounts?limit=500'
               )
               : Promise.resolve({ data: [] as BackendUserDto[] }),
           isAD
@@ -393,6 +415,51 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     registerAccount: async (data) => {
+      if (APP_MODE === 'demo') {
+        const dup = state.users.some(
+          (u) => u.phone === data.phone || u.cccd === data.cccd
+        );
+        if (dup) {
+          return {
+            ok: false,
+            error: 'Số điện thoại hoặc CCCD đã được đăng ký.',
+          };
+        }
+        const newId = `U${Date.now()}`;
+        const nowIso = `${state.today}T09:00:00`;
+        const newUser: User = {
+          id: newId,
+          name: data.name,
+          phone: data.phone,
+          cccd: data.cccd,
+          password: data.password,
+          role: data.role,
+          className: data.className,
+          birthYear: data.birthYear,
+          dept: data.dept,
+          avatar: data.avatar,
+          status: 'Chờ duyệt',
+          consentAt: nowIso,
+          createdAt: nowIso,
+        };
+        const phtIds = state.users
+          .filter((u) => u.role === 'PHT')
+          .map((u) => u.id);
+        const newNotifs: Notification[] = phtIds.map((pid, idx) => ({
+          id: `N${Date.now()}_${idx}`,
+          userId: pid,
+          text: `Có hồ sơ đăng ký chờ duyệt: ${data.name}`,
+          createdAt: nowIso,
+          read: false,
+          target: 'approvals',
+        }));
+        setState((prev) => ({
+          ...prev,
+          users: [newUser, ...prev.users],
+          notifications: [...newNotifs, ...prev.notifications],
+        }));
+        return { ok: true, id: newId };
+      }
       try {
         const res = await api.post<{ data: BackendUserDto }>('/auth/register', {
           name: data.name,
@@ -403,6 +470,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           className: data.className,
           birthYear: data.birthYear,
           department: data.dept,
+          avatarRef: data.avatar,
         });
         return { ok: true, id: res.data._id };
       } catch (err) {
@@ -410,30 +478,380 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     },
 
-    approveAccount: (userId) =>
-      runMutation(async () => {
+    approveAccount: async (userId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === userId
+              ? { ...u, status: 'Đã duyệt', rejectReason: undefined }
+              : u
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}`,
+              userId,
+              text: 'Tài khoản của bạn đã được phê duyệt.',
+              createdAt: nowIso,
+              read: false,
+              target: 'account',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Phó hiệu trưởng',
+              actorRole: meUser?.role ?? 'PHT',
+              action: 'Duyệt tài khoản',
+              target: target.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/staff/accounts/${userId}/review`, {
           decision: 'APPROVE',
         });
-      }),
+      });
+    },
 
-    rejectAccount: (userId, reason) =>
-      runMutation(async () => {
+    rejectAccount: async (userId, reason) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        const clean = reason.trim();
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === userId
+              ? { ...u, status: 'Bị từ chối', rejectReason: clean }
+              : u
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}`,
+              userId,
+              text: `Tài khoản của bạn bị từ chối: ${clean}`,
+              createdAt: nowIso,
+              read: false,
+              target: 'account',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Phó hiệu trưởng',
+              actorRole: meUser?.role ?? 'PHT',
+              action: 'Từ chối tài khoản',
+              target: target.name,
+              reason: clean,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/staff/accounts/${userId}/review`, {
           decision: 'REJECT',
           reason,
         });
-      }),
+      });
+    },
 
-    resubmitAccount: (_userId, patch) =>
-      runMutation(async () => {
+    bulkRejectAccounts: async (userIds, reason) => {
+      const clean = reason.trim();
+      if (clean.length < 10) {
+        return { ok: false, error: 'Lý do từ chối cần tối thiểu 10 ký tự.' };
+      }
+      if (APP_MODE === 'demo') {
+        const uniqueIds = Array.from(new Set(userIds));
+        const matched = state.users.filter(
+          (u) =>
+            uniqueIds.includes(u.id) &&
+            u.status === 'Chờ duyệt' &&
+            borrowerRoles.includes(u.role)
+        );
+        const matchedSet = new Set(matched.map((u) => u.id));
+        const nowIso = `${state.today}T10:00:00`;
+        const newNotifs: Notification[] = matched.map((u, idx) => ({
+          id: `N${Date.now()}_${idx}`,
+          userId: u.id,
+          text: `Tài khoản của bạn bị từ chối: ${clean}`,
+          createdAt: nowIso,
+          read: false,
+          target: 'account',
+        }));
+        const newLogs: LogEntry[] = matched.map((u, idx) => ({
+          id: `L${Date.now()}_${idx}`,
+          time: nowIso,
+          actor: meUser?.name ?? 'Phó hiệu trưởng',
+          actorRole: meUser?.role ?? 'PHT',
+          action: 'Từ chối hàng loạt tài khoản',
+          target: u.name,
+          reason: clean,
+        }));
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            matchedSet.has(u.id)
+              ? { ...u, status: 'Bị từ chối', rejectReason: clean }
+              : u
+          ),
+          notifications: [...newNotifs, ...prev.notifications],
+          logs: [...newLogs, ...prev.logs],
+        }));
+        return {
+          ok: true,
+          updatedCount: matched.length,
+          skippedCount: uniqueIds.length - matched.length,
+        };
+      }
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
+        const res = await api.post<{
+          data: { updatedCount: number; skippedCount: number };
+        }>('/staff/accounts/bulk-review', {
+          userIds,
+          decision: 'REJECT',
+          reason: clean,
+        });
+        await loadForUser(meUser);
+        return {
+          ok: true,
+          updatedCount: res.data.updatedCount,
+          skippedCount: res.data.skippedCount,
+        };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
+    },
+
+    resubmitAccount: async (userId, patch) => {
+      if (APP_MODE === 'demo') {
+        const current = state.users.find((u) => u.id === userId);
+        if (!current) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        if (current.status !== 'Bị từ chối') {
+          return {
+            ok: false,
+            error: 'Chỉ hồ sơ bị từ chối mới có thể chỉnh sửa và gửi duyệt lại.',
+          };
+        }
+        if (
+          patch.phone &&
+          state.users.some((u) => u.id !== userId && u.phone === patch.phone)
+        ) {
+          return { ok: false, error: 'Số điện thoại đã được sử dụng.' };
+        }
+        if (
+          patch.cccd &&
+          state.users.some((u) => u.id !== userId && u.cccd === patch.cccd)
+        ) {
+          return { ok: false, error: 'Số CCCD đã được sử dụng.' };
+        }
+        const updatedUser: User = {
+          ...current,
+          ...patch,
+          status: 'Chờ duyệt',
+          rejectReason: undefined,
+        };
+        const nowIso = `${state.today}T10:00:00`;
+        const phtNotifs: Notification[] = state.users
+          .filter((u) => u.role === 'PHT')
+          .map((pht, idx) => ({
+            id: `N${Date.now()}_${idx}`,
+            userId: pht.id,
+            text: `Hồ sơ ${updatedUser.name} đã cập nhật và gửi duyệt lại.`,
+            createdAt: nowIso,
+            read: false,
+            target: 'approvals',
+          }));
+        setMeUser(updatedUser);
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.id === userId ? updatedUser : u)),
+          notifications: [...phtNotifs, ...prev.notifications],
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: updatedUser.name,
+              actorRole: updatedUser.role,
+              action: 'Gửi duyệt lại hồ sơ',
+              target: updatedUser.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
         const res = await api.patch<{ data: BackendUserDto }>('/me/profile', {
+          avatarRef: patch.avatar,
+          phone: patch.phone,
+          ...(patch.cccd ? { cccd: patch.cccd } : {}),
           className: patch.className,
           department: patch.dept,
           birthYear: patch.birthYear,
+          resubmit: true,
         });
-        setMeUser(mapUser(res.data));
-      }),
+        const updatedUser = mapUser(res.data);
+        setMeUser(updatedUser);
+        await loadForUser(updatedUser);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
+    },
+
+    exportAccountsExcel: async (options) => {
+      try {
+        if (APP_MODE === 'demo') {
+          await exportAccountsExcelDemo(
+            state.users,
+            Boolean(options?.template)
+          );
+          return { ok: true };
+        }
+        const params = new URLSearchParams();
+        if (options?.template) params.set('template', 'true');
+        if (options?.status) params.set('status', options.status);
+        const qs = params.toString();
+        await api.download(
+          `/staff/accounts/export${qs ? `?${qs}` : ''}`,
+          options?.template
+            ? 'mau-nhap-tai-khoan-clib.xlsx'
+            : 'tai-khoan-clib.xlsx'
+        );
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      }
+    },
+
+    importAccountsExcel: async (file) => {
+      try {
+        if (APP_MODE === 'demo') {
+          const { users, summary } = await importAccountsExcelDemo(
+            file,
+            state.users,
+            state.today
+          );
+          const nowIso = `${state.today}T10:00:00`;
+          setState((prev) => ({
+            ...prev,
+            users,
+            logs: [
+              {
+                id: `L${Date.now()}`,
+                time: nowIso,
+                actor: meUser?.name ?? 'Phó hiệu trưởng',
+                actorRole: meUser?.role ?? 'PHT',
+                action: 'Nhập tài khoản từ Excel',
+                target: `${summary.totalRows} dòng`,
+                reason: `Tạo mới: ${summary.createdCount}, Cập nhật: ${summary.updatedCount}, Bỏ qua: ${summary.skippedCount}`,
+              },
+              ...prev.logs,
+            ],
+          }));
+          return { ok: true, summary };
+        }
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await api.upload<{ data: ImportSummary }>(
+          '/staff/accounts/import',
+          formData
+        );
+        await loadForUser(meUser);
+        return { ok: true, summary: res.data };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      }
+    },
+
+    exportBooksExcel: async (options) => {
+      try {
+        if (APP_MODE === 'demo') {
+          await exportBooksExcelDemo(
+            state.books,
+            (bookId) => available(state, bookId),
+            Boolean(options?.template)
+          );
+          return { ok: true };
+        }
+        const qs = options?.template ? '?template=true' : '';
+        await api.download(
+          `/staff/books/export${qs}`,
+          options?.template
+            ? 'mau-nhap-sach-clib.xlsx'
+            : 'danh-muc-sach-clib.xlsx'
+        );
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      }
+    },
+
+    importBooksExcel: async (file) => {
+      try {
+        if (APP_MODE === 'demo') {
+          const { books, summary } = await importBooksExcelDemo(
+            file,
+            state.books,
+            (bookId) => openCount(state, bookId)
+          );
+          const nowIso = `${state.today}T10:00:00`;
+          setState((prev) => ({
+            ...prev,
+            books,
+            logs: [
+              {
+                id: `L${Date.now()}`,
+                time: nowIso,
+                actor: meUser?.name ?? 'Phó hiệu trưởng',
+                actorRole: meUser?.role ?? 'PHT',
+                action: 'Nhập danh mục sách từ Excel',
+                target: `${summary.totalRows} dòng`,
+                reason: `Tạo mới: ${summary.createdCount}, Cập nhật: ${summary.updatedCount}, Bỏ qua: ${summary.skippedCount}`,
+              },
+              ...prev.logs,
+            ],
+          }));
+          return { ok: true, summary };
+        }
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await api.upload<{ data: ImportSummary }>(
+          '/staff/books/import',
+          formData
+        );
+        await loadForUser(meUser);
+        return { ok: true, summary: res.data };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      }
+    },
 
     setAccountLock: (userId, locked) =>
       runMutation(async () => {

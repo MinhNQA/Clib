@@ -3,12 +3,21 @@ import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/validate.js';
+import { uploadExcelSingle } from '../../middleware/upload.js';
 import { accountsController } from './accounts.controller.js';
 
 export const accountsRouter = Router();
 
 const reviewSchema = z.object({
   body: z.object({
+    decision: z.enum(['APPROVE', 'REJECT']),
+    reason: z.string().optional(),
+  }),
+});
+
+const bulkReviewSchema = z.object({
+  body: z.object({
+    userIds: z.array(z.string().min(1)).min(1),
     decision: z.enum(['APPROVE', 'REJECT']),
     reason: z.string().optional(),
   }),
@@ -39,6 +48,26 @@ accountsRouter.get(
   authenticate,
   authorize('TT', 'PHT', 'AD'),
   accountsController.list
+);
+accountsRouter.get(
+  '/staff/accounts/export',
+  authenticate,
+  authorize('PHT', 'AD'),
+  accountsController.exportExcel
+);
+accountsRouter.post(
+  '/staff/accounts/import',
+  authenticate,
+  authorize('PHT', 'AD'),
+  uploadExcelSingle,
+  accountsController.importExcel
+);
+accountsRouter.post(
+  '/staff/accounts/bulk-review',
+  authenticate,
+  authorize('PHT', 'AD'),
+  validate(bulkReviewSchema),
+  accountsController.bulkReview
 );
 accountsRouter.post(
   '/staff/accounts/:id/review',

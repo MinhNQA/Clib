@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/validate.js';
+import { uploadExcelSingle } from '../../middleware/upload.js';
 import { catalogController } from './catalog.controller.js';
 
 export const catalogRouter = Router();
@@ -36,6 +37,19 @@ catalogRouter.get(
   authenticate,
   authorize('TT', 'PHT', 'AD'),
   catalogController.listStaff
+);
+catalogRouter.get(
+  '/staff/books/export',
+  authenticate,
+  authorize('PHT', 'TT'),
+  catalogController.exportExcel
+);
+catalogRouter.post(
+  '/staff/books/import',
+  authenticate,
+  authorize('PHT', 'TT'),
+  uploadExcelSingle,
+  catalogController.importExcel
 );
 catalogRouter.post(
   '/staff/books',

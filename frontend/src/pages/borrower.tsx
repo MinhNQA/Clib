@@ -103,7 +103,7 @@ function AccountNotice({ me }: { me: User }) {
         <div className="notice-body">
           <strong>Hồ sơ bị từ chối</strong>Lý do: {me.rejectReason}
         </div>
-        <Link className="btn btn-primary" to="/ho-so">Sửa hồ sơ và gửi lại</Link>
+        <Link className="btn btn-primary" to="/ho-so">Cập nhật ảnh / hồ sơ và gửi lại</Link>
       </div>
     );
   return (
