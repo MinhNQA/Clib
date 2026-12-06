@@ -27,8 +27,9 @@
 | Phiên bản | Ngày | Nội dung | Người thực hiện |
 | :--- | :--- | :--- | :--- |
 | `0.9` | `02/12/2026` | Khởi tạo đặc tả kiến trúc dựa trên `BRS-CLIB-001` v1.0 và phiên bản Demo Frontend (`localStorage`) | Kiến trúc sư Hệ thống |
-| `1.0` | `05/12/2026` | Hoàn thiện đặc tả kiến trúc Fullstack (React 18 SPA Dual-Mode Live/Demo, Express 5 Modular API, MongoDB + Mongoose ODM, ExcelJS/Multer I/O, Vercel Multi-Service), rà soát đối chiếu 100% với Source Code thực tế | Nhóm Kiến trúc & Phát triển C-Libary |
-| `1.1` | `06/12/2026` | Việt hóa toàn bộ tài liệu, chuẩn hóa viết hoa chữ cái đầu cho thuật ngữ kỹ thuật, bổ sung Bảng thuật ngữ cuối tài liệu, nâng cấp tiêu đề `# Mục lục` và giãn cách 2 dòng trống | Anh Minh |
+| `1.0` | `05/12/2026` | Hoàn thiện đặc tả kiến trúc Fullstack (React 18 , Express 5 M, MongoDB + Mongoose ODM, ExcelJS/Multer I/O, Vercel), rà soát đối chiếu với Source Code thực tế | Nhóm Kiến trúc & Phát triển C-Libary |
+| `1.1` | `06/12/2026` | Việt hóa toàn bộ tài liệu, chuẩn hóa viết hoa chữ cái đầu cho thuật ngữ kỹ thuật, bổ sung Bảng thuật ngữ cuối tài liệu, nâng cấp tiêu đề `# Mục lục`| Anh Minh |
+|`1.2`| `06/12/2026`| Sửa lỗi chính tả, proofread | Anh Minh |
 
 
 ---
