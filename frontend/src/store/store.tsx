@@ -141,7 +141,7 @@ interface Ctx {
   state: State;
   me: User | null;
   refresh: () => Promise<void>;
-  login: (cccd: string, password: string) => Promise<Result>;
+  login: (identifier: string, password: string) => Promise<Result>;
   logout: () => Promise<void>;
   registerAccount: (
     data: Omit<
@@ -376,12 +376,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     me: meUser,
     refresh,
 
-    login: async (cccd, password) => {
+    login: async (identifier, password) => {
       if (APP_MODE === 'demo') {
         const u = state.users.find(
-          (x) => (x.cccd === cccd || x.phone === cccd) && x.password === password
+          (x) => (x.cccd === identifier || x.phone === identifier) && x.password === password
         );
-        if (!u) return { ok: false, error: 'Số CCCD hoặc mật khẩu không đúng.' };
+        if (!u) return { ok: false, error: 'Số CCCD / SĐT hoặc mật khẩu không đúng.' };
         if (u.status === 'Bị khóa') return { ok: false, error: 'Tài khoản đã bị khóa.' };
         setMeUser(u);
         setState((prev) => ({ ...prev, sessionUserId: u.id }));
@@ -390,7 +390,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         const res = await api.post<{ data: { user: BackendUserDto } }>(
           '/auth/login',
-          { identifier: cccd, password }
+          { identifier, password }
         );
         const user = mapUser(res.data.user);
         setMeUser(user);

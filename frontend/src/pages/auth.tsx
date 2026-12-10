@@ -9,6 +9,7 @@ import {
   validateBirthYear,
   validateCCCD,
   validateImage,
+  validateLoginIdentifier,
   validateName,
   validatePassword,
   validatePhone,
@@ -35,20 +36,23 @@ export function LoginPage() {
   const { login, state } = useStore();
   const nav = useNavigate();
   const toast = useToast();
-  const [cccd, setCccd] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [pw, setPw] = useState('');
   const [err, setErr] = useState<string | null>(null);
-  const [fieldErr, setFieldErr] = useState<{ cccd?: string; pw?: string }>({});
+  const [fieldErr, setFieldErr] = useState<{ identifier?: string; pw?: string }>({});
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const fe: typeof fieldErr = {};
-    if (!cccd) fe.cccd = 'Vui lòng nhập số CCCD';
-    else if (validateCCCD(cccd)) fe.cccd = validateCCCD(cccd)!;
+    if (!identifier) fe.identifier = 'Vui lòng nhập số CCCD hoặc SĐT';
+    else {
+      const idErr = validateLoginIdentifier(identifier);
+      if (idErr) fe.identifier = idErr;
+    }
     if (!pw) fe.pw = 'Vui lòng nhập mật khẩu';
     setFieldErr(fe);
-    if (fe.cccd || fe.pw) return;
-    const r = await login(cccd, pw);
+    if (fe.identifier || fe.pw) return;
+    const r = await login(identifier, pw);
     if (!r.ok) {
       setErr(r.error ?? 'Đăng nhập thất bại');
       return;
@@ -60,7 +64,7 @@ export function LoginPage() {
 
   const quick = (id: string) => {
     const u = SEED_USERS.find((x) => x.id === id)!;
-    setCccd(u.cccd);
+    setIdentifier(u.cccd);
     setPw(u.password);
     setErr(null);
     setFieldErr({});
@@ -71,8 +75,20 @@ export function LoginPage() {
       <h2>Đăng nhập</h2>
       <form className="stack" onSubmit={submit} noValidate>
         {err && <div className="error-banner" role="alert">{err}</div>}
-        <Field label="Số CCCD" required error={fieldErr.cccd} hint="Gồm 12 chữ số">
-          <input inputMode="numeric" maxLength={12} value={cccd} onChange={(e) => setCccd(e.target.value.replace(/\D/g, ''))} />
+        <Field
+          label="Số CCCD hoặc SĐT"
+          required
+          error={fieldErr.identifier}
+          hint="Nhập số CCCD (12 chữ số) hoặc SĐT (10 chữ số)"
+        >
+          <input
+            inputMode="numeric"
+            maxLength={12}
+            autoComplete="username"
+            placeholder="VD: 0901234567 hoặc 000000000001"
+            value={identifier}
+            onChange={(e) => setIdentifier(e.target.value.replace(/\D/g, ''))}
+          />
         </Field>
         <Field label="Mật khẩu" required error={fieldErr.pw}>
           <PasswordInput value={pw} onChange={setPw} autoComplete="current-password" />

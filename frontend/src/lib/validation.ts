@@ -19,6 +19,11 @@ export function validatePhone(s: string): string | null {
   return null;
 }
 
+export function validateLoginIdentifier(s: string): string | null {
+  if (/^\d{12}$/.test(s) || /^0\d{9}$/.test(s)) return null;
+  return 'Nhập số CCCD (12 chữ số) hoặc SĐT (10 chữ số, bắt đầu bằng 0)';
+}
+
 export function validatePassword(s: string): string | null {
   if (s.length < 8 || !/[A-Za-z]/.test(s) || !/\d/.test(s)) return 'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)';
   return null;

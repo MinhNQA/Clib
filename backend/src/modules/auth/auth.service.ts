@@ -73,9 +73,10 @@ export const authService = {
   },
 
   async login(identifier: string, password: string) {
-    const cccdHash = hashCccd(identifier);
+    const clean = identifier.replace(/\s+/g, '').trim();
+    const cccdHash = hashCccd(clean);
     const user = await UserModel.findOne({
-      $or: [{ phone: identifier.trim() }, { cccdHash }],
+      $or: [{ phone: clean }, { cccdHash }],
     });
 
     if (!user) {
