@@ -48,6 +48,13 @@ async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (APP_MODE === 'demo') {
+    throw new ApiError(
+      0,
+      'DEMO_MODE_NO_BACKEND',
+      'Chế độ demo hoạt động hoàn toàn trên trình duyệt, không kết nối máy chủ.'
+    );
+  }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string> | undefined),
@@ -111,6 +118,13 @@ export const api = {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }),
   upload: async <T>(path: string, formData: FormData): Promise<T> => {
+    if (APP_MODE === 'demo') {
+      throw new ApiError(
+        0,
+        'DEMO_MODE_NO_BACKEND',
+        'Chế độ demo hoạt động hoàn toàn trên trình duyệt, không kết nối máy chủ.'
+      );
+    }
     const res = await fetch(`${API_BASE}${path}`, {
       method: 'POST',
       body: formData,
@@ -136,6 +150,13 @@ export const api = {
     return body as T;
   },
   download: async (path: string, fallbackFilename: string): Promise<void> => {
+    if (APP_MODE === 'demo') {
+      throw new ApiError(
+        0,
+        'DEMO_MODE_NO_BACKEND',
+        'Chế độ demo hoạt động hoàn toàn trên trình duyệt, không kết nối máy chủ.'
+      );
+    }
     const res = await fetch(`${API_BASE}${path}`, {
       method: 'GET',
       credentials: 'include',

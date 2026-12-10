@@ -11,7 +11,7 @@ export const catalogController = {
     try {
       const search =
         typeof req.query.search === 'string' ? req.query.search : undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 500);
+      const limit = Math.min(Number(req.query.limit) || 50, 10000);
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await catalogService.listBooks({
@@ -34,7 +34,7 @@ export const catalogController = {
     try {
       const search =
         typeof req.query.search === 'string' ? req.query.search : undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 500);
+      const limit = Math.min(Number(req.query.limit) || 50, 10000);
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await catalogService.listBooks({
@@ -117,6 +117,46 @@ export const catalogController = {
         req.user!.role as Role
       );
       res.json({ data: book });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async bulkUpdate(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const result = await catalogService.bulkUpdateBooks(
+        req.body.bookIds,
+        {
+          column: req.body.column,
+          type: req.body.type,
+          totalCopies: req.body.totalCopies,
+          note: req.body.note,
+        },
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async bulkDelete(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const result = await catalogService.bulkDeleteBooks(
+        req.body.bookIds,
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data: result });
     } catch (err) {
       next(err);
     }

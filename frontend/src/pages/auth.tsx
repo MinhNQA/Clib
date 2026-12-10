@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useStore } from '../store/store';
 import { SEED_USERS } from '../data/seed';
+import { APP_MODE } from '../lib/api';
 import { Button, Field, PasswordInput } from '../components/ui';
 import { useToast } from '../components/shell';
 import {
@@ -63,7 +64,8 @@ export function LoginPage() {
   };
 
   const quick = (id: string) => {
-    const u = SEED_USERS.find((x) => x.id === id)!;
+    const u = SEED_USERS.find((x) => x.id === id);
+    if (!u) return;
     setIdentifier(u.cccd);
     setPw(u.password);
     setErr(null);
@@ -100,20 +102,20 @@ export function LoginPage() {
         <span className="muted">Quên mật khẩu? Liên hệ quản trị viên</span>
       </div>
 
-      <div className="demo-box" aria-label="Chế độ demo">
-        <div className="demo-title">Chế độ demo — đăng nhập nhanh (dữ liệu giả)</div>
-        <div className="demo-row">
-          <Button variant="outline" className="btn-sm" onClick={() => quick('U1')}>Người mượn (HSSV)</Button>
-          <Button variant="outline" className="btn-sm" onClick={() => quick('PH')}>Phó hiệu trưởng</Button>
-          <Button variant="outline" className="btn-sm" onClick={() => quick('TT')}>Thủ thư</Button>
-          <Button variant="outline" className="btn-sm" onClick={() => quick('AD')}>Admin</Button>
-          <Button variant="outline" className="btn-sm" onClick={() => quick('U3')}>HSSV chờ duyệt</Button>
-          <Button variant="outline" className="btn-sm" onClick={() => quick('U8')}>Người mượn bị từ chối</Button>
+      {APP_MODE === 'demo' && (
+        <div className="demo-box" aria-label="Chế độ demo">
+          <div className="demo-title">Chế độ demo — đăng nhập nhanh theo vai trò</div>
+          <div className="demo-row">
+            <Button variant="outline" className="btn-sm" onClick={() => quick('U1')}>Người mượn (HSSV)</Button>
+            <Button variant="outline" className="btn-sm" onClick={() => quick('PH')}>Phó hiệu trưởng</Button>
+            <Button variant="outline" className="btn-sm" onClick={() => quick('TT')}>Thủ thư</Button>
+            <Button variant="outline" className="btn-sm" onClick={() => quick('AD')}>Admin</Button>
+          </div>
+          <div className="muted" style={{ marginTop: 8 }}>
+            Mật khẩu demo: <strong>demo1234</strong>. Tài khoản đang lưu: {state.users.length}.
+          </div>
         </div>
-        <div className="muted" style={{ marginTop: 8 }}>
-          Mật khẩu demo: <strong>demo1234</strong>. Tài khoản đang lưu: {state.users.length}.
-        </div>
-      </div>
+      )}
     </AuthLayout>
   );
 }

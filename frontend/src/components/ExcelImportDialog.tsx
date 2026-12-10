@@ -105,7 +105,7 @@ export function ExcelImportDialog({
         <Field
           label="Chọn tệp Excel (.xlsx)"
           required
-          hint="Chỉ hỗ trợ định dạng .xlsx, tối đa 10 MB"
+          hint="Chỉ hỗ trợ định dạng .xlsx, tối đa 25 MB"
         >
           <input
             ref={inputRef}
@@ -147,11 +147,16 @@ export function ExcelImportDialog({
                   fontSize: 13,
                 }}
               >
-                {summary.errors.map((err, idx) => (
+                {summary.errors.slice(0, 100).map((err, idx) => (
                   <div key={`${err.row}-${idx}`} className="warn-text">
                     Dòng {err.row}: {err.message}
                   </div>
                 ))}
+                {summary.errors.length > 100 && (
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    … và còn {summary.errors.length - 100} lỗi khác.
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -10,7 +10,7 @@ const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: {
-    fileSize: 10 * 1024 * 1024, // 10 MB
+    fileSize: 25 * 1024 * 1024, // 25 MB
   },
   fileFilter: (_req, file, cb) => {
     const name = file.originalname.toLowerCase();
@@ -39,7 +39,7 @@ export function uploadExcelSingle(
     if (err) {
       if (err instanceof multer.MulterError) {
         if (err.code === 'LIMIT_FILE_SIZE') {
-          next(Errors.validation('Tệp Excel vượt quá giới hạn tối đa 10 MB'));
+          next(Errors.validation('Tệp Excel vượt quá giới hạn tối đa 25 MB'));
           return;
         }
         next(Errors.validation(`Lỗi tải tệp lên: ${err.message}`));

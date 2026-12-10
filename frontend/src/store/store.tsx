@@ -47,6 +47,11 @@ import {
   importBooksExcelDemo,
   type ImportSummary,
 } from '../lib/excel';
+import {
+  clearDemoState,
+  loadDemoState,
+  saveDemoState,
+} from '../lib/demoStorage';
 
 export interface State {
   users: User[];
@@ -186,6 +191,18 @@ interface Ctx {
   addBook: (b: BookInput) => Promise<Result>;
   updateBook: (id: string, b: BookInput) => Promise<Result>;
   deleteBook: (id: string) => Promise<Result>;
+  bulkUpdateBooks: (
+    ids: string[],
+    patch: {
+      column?: string;
+      type?: Book['type'];
+      total?: number;
+      note?: string;
+    }
+  ) => Promise<Result & { updatedCount?: number; skippedCount?: number }>;
+  bulkDeleteBooks: (
+    ids: string[]
+  ) => Promise<Result & { deletedCount?: number; skippedCount?: number }>;
   markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
   setToday: (iso: string) => void;
@@ -208,7 +225,15 @@ function toErrorMessage(err: unknown): string {
   return 'Đã xảy ra lỗi không xác định.';
 }
 
-const DEMO_KEY = 'clib_demo_state';
+function buildOpenCountMap(loans: Loan[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const l of loans) {
+    if (l.bookId && OPEN_LOAN_STATUSES.includes(l.status)) {
+      map.set(l.bookId, (map.get(l.bookId) ?? 0) + 1);
+    }
+  }
+  return map;
+}
 
 function normalizeSavedBook(raw: Partial<Book> & { location?: string }, idx: number): Book {
   return {
@@ -222,55 +247,77 @@ function normalizeSavedBook(raw: Partial<Book> & { location?: string }, idx: num
   };
 }
 
-const initialDemoState = (): State => {
-  try {
-    const raw = localStorage.getItem(DEMO_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<State>;
-      return {
-        ...emptyState(),
-        users: parsed.users ?? SEED_USERS,
-        books: parsed.books ? parsed.books.map(normalizeSavedBook) : SEED_BOOKS,
-        loans: parsed.loans ?? SEED_LOANS,
-        notifications: parsed.notifications ?? SEED_NOTIFICATIONS,
-        logs: parsed.logs ?? SEED_LOGS,
-        sessionUserId: parsed.sessionUserId ?? null,
-        today: parsed.today ?? todayISO(),
-        authLoading: false,
-      };
-    }
-  } catch {
-    // Ignore corrupted demo state
-  }
-  return {
-    ...emptyState(),
-    users: SEED_USERS,
-    books: SEED_BOOKS,
-    loans: SEED_LOANS,
-    notifications: SEED_NOTIFICATIONS,
-    logs: SEED_LOGS,
-    authLoading: false,
-  };
-};
+const defaultDemoState = (): State => ({
+  ...emptyState(),
+  users: SEED_USERS,
+  books: SEED_BOOKS,
+  loans: SEED_LOANS,
+  notifications: SEED_NOTIFICATIONS,
+  logs: SEED_LOGS,
+  today: todayISO(),
+  authLoading: false,
+});
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<State>(() =>
-    APP_MODE === 'demo' ? initialDemoState() : emptyState()
-  );
-  const [meUser, setMeUser] = useState<User | null>(() => {
-    if (APP_MODE !== 'demo') return null;
-    const init = initialDemoState();
-    return init.users.find((u) => u.id === init.sessionUserId) ?? null;
-  });
+  const [state, setState] = useState<State>(() => emptyState());
+  const [meUser, setMeUser] = useState<User | null>(null);
   const busyRef = useRef(false);
+  const demoHydratedRef = useRef(false);
 
   useEffect(() => {
-    if (APP_MODE === 'demo') {
-      localStorage.setItem(DEMO_KEY, JSON.stringify(state));
+    if (APP_MODE !== 'demo') return;
+    let active = true;
+    void (async () => {
+      const saved = await loadDemoState<Partial<State>>();
+      if (!active) return;
+      const hydrated: State = saved
+        ? {
+            ...emptyState(),
+            users: saved.users && saved.users.length > 0 ? saved.users : SEED_USERS,
+            books: saved.books ? saved.books.map(normalizeSavedBook) : SEED_BOOKS,
+            loans: saved.loans ?? SEED_LOANS,
+            notifications: saved.notifications ?? SEED_NOTIFICATIONS,
+            logs: saved.logs ?? SEED_LOGS,
+            sessionUserId: saved.sessionUserId ?? null,
+            today: saved.today ?? todayISO(),
+            authLoading: false,
+          }
+        : defaultDemoState();
+      demoHydratedRef.current = true;
+      setMeUser(
+        hydrated.users.find((u) => u.id === hydrated.sessionUserId) ?? null
+      );
+      setState(hydrated);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (APP_MODE === 'demo' && demoHydratedRef.current) {
+      void saveDemoState({
+        users: state.users,
+        books: state.books,
+        loans: state.loans,
+        notifications: state.notifications,
+        logs: state.logs,
+        sessionUserId: state.sessionUserId,
+        today: state.today,
+      });
     }
-  }, [state]);
+  }, [
+    state.users,
+    state.books,
+    state.loans,
+    state.notifications,
+    state.logs,
+    state.sessionUserId,
+    state.today,
+  ]);
 
   const loadForUser = useCallback(async (currentUser: User | null) => {
+    if (APP_MODE === 'demo') return;
     if (!currentUser) {
       setState((prev) => ({
         ...emptyState(),
@@ -290,7 +337,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const [booksRes, notifRes, loansRes, accountsRes, logsRes] =
         await Promise.all([
           api.get<{ data: BackendBookDto[] }>(
-            isTT || isPHT || isAD ? '/staff/books?limit=500' : '/books?limit=500'
+            isTT || isPHT || isAD ? '/staff/books?limit=10000' : '/books?limit=10000'
           ),
           api.get<{ data: BackendNotificationDto[] }>('/notifications?limit=100'),
           isBorrower
@@ -338,6 +385,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (APP_MODE === 'demo') return;
     try {
       const res = await api.get<{ data: BackendUserDto }>('/auth/me');
       const user = mapUser(res.data);
@@ -794,9 +842,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     exportBooksExcel: async (options) => {
       try {
         if (APP_MODE === 'demo') {
+          const openMap = buildOpenCountMap(state.loans);
+          const availMap = new Map<string, number>();
+          for (const b of state.books) {
+            availMap.set(b.id, Math.max(0, b.total - (openMap.get(b.id) ?? 0)));
+          }
           await exportBooksExcelDemo(
             state.books,
-            (bookId) => available(state, bookId),
+            (bookId) => availMap.get(bookId) ?? 0,
             Boolean(options?.template)
           );
           return { ok: true };
@@ -817,10 +870,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     importBooksExcel: async (file) => {
       try {
         if (APP_MODE === 'demo') {
+          const openMap = buildOpenCountMap(state.loans);
           const { books, summary } = await importBooksExcelDemo(
             file,
             state.books,
-            (bookId) => openCount(state, bookId)
+            (bookId) => openMap.get(bookId) ?? 0
           );
           const nowIso = `${state.today}T10:00:00`;
           setState((prev) => ({
@@ -830,8 +884,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               {
                 id: `L${Date.now()}`,
                 time: nowIso,
-                actor: meUser?.name ?? 'Phó hiệu trưởng',
-                actorRole: meUser?.role ?? 'PHT',
+                actor: meUser?.name ?? 'Thủ thư',
+                actorRole: meUser?.role ?? 'TT',
                 action: 'Nhập danh mục sách từ Excel',
                 target: `${summary.totalRows} dòng`,
                 reason: `Tạo mới: ${summary.createdCount}, Cập nhật: ${summary.updatedCount}, Bỏ qua: ${summary.skippedCount}`,
@@ -854,23 +908,111 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     },
 
-    setAccountLock: (userId, locked) =>
-      runMutation(async () => {
+    setAccountLock: async (userId, locked) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        if (target.id === meUser?.id) {
+          return { ok: false, error: 'Không thể tự khóa tài khoản của chính mình.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === userId
+              ? { ...u, status: locked ? 'Bị khóa' : 'Đã duyệt' }
+              : u
+          ),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Admin',
+              actorRole: meUser?.role ?? 'AD',
+              action: locked ? 'Khóa tài khoản' : 'Mở khóa tài khoản',
+              target: target.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.patch(`/admin/users/${userId}`, { isLocked: locked });
-      }),
+      });
+    },
 
-    changePassword: (oldPw, newPw) =>
-      runMutation(async () => {
+    changePassword: async (oldPw, newPw) => {
+      if (APP_MODE === 'demo') {
+        if (!meUser) return { ok: false, error: 'Chưa đăng nhập.' };
+        if (meUser.password !== oldPw) {
+          return { ok: false, error: 'Mật khẩu cũ không đúng.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        const updatedMe: User = {
+          ...meUser,
+          password: newPw,
+          mustChangePassword: false,
+        };
+        setMeUser(updatedMe);
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.id === meUser.id ? updatedMe : u)),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser.name,
+              actorRole: meUser.role,
+              action: 'Đổi mật khẩu',
+              target: meUser.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.patch('/me/password', {
           currentPassword: oldPw,
           newPassword: newPw,
         });
-      }),
+      });
+    },
 
-    adminSetPassword: (userId, newPw) =>
-      runMutation(async () => {
+    adminSetPassword: async (userId, newPw) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === userId
+              ? { ...u, password: newPw, mustChangePassword: false }
+              : u
+          ),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Admin',
+              actorRole: meUser?.role ?? 'AD',
+              action: 'Đặt lại mật khẩu',
+              target: target.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        if (meUser?.id === userId) {
+          setMeUser({ ...meUser, password: newPw, mustChangePassword: false });
+        }
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.patch(`/admin/users/${userId}`, { resetPassword: newPw });
-      }),
+      });
+    },
 
     createLoanRequest: async (bookId) => {
       if (APP_MODE === 'demo') {
@@ -976,35 +1118,242 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     },
 
-    cancelLoanRequest: (loanId) =>
-      runMutation(async () => {
+    cancelLoanRequest: async (loanId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.loans.find((l) => l.id === loanId);
+        if (!target || target.status !== 'Chờ duyệt mượn') {
+          return { ok: false, error: 'Không thể hủy yêu cầu ở trạng thái hiện tại.' };
+        }
+        setState((prev) => ({
+          ...prev,
+          loans: prev.loans.map((l) =>
+            l.id === loanId ? { ...l, status: 'Đã hủy' } : l
+          ),
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/loans/${loanId}/cancel`);
-      }),
+      });
+    },
 
-    approveLoan: (loanId) =>
-      runMutation(async () => {
+    approveLoan: async (loanId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.loans.find((l) => l.id === loanId);
+        if (!target || target.status !== 'Chờ duyệt mượn') {
+          return { ok: false, error: 'Phiếu mượn không ở trạng thái chờ duyệt.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        const dueDate = nextWorkday(addDays(state.today, 7));
+        const approver = meUser?.name ?? meUser?.id ?? 'Thủ thư';
+        setState((prev) => ({
+          ...prev,
+          loans: prev.loans.map((l) =>
+            l.id === loanId
+              ? {
+                  ...l,
+                  status: 'Đang mượn',
+                  borrowDate: state.today,
+                  dueDate,
+                  approvedBy: approver,
+                }
+              : l
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}_${loanId}`,
+              userId: target.userId,
+              text: `Yêu cầu mượn "${target.bookTitle}" đã được duyệt.`,
+              createdAt: nowIso,
+              read: false,
+              target: 'loans',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}_${loanId}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Duyệt mượn sách',
+              target: target.bookTitle,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/staff/loans/${loanId}/approve`);
-      }),
+      });
+    },
 
-    rejectLoan: (loanId, reason) =>
-      runMutation(async () => {
+    rejectLoan: async (loanId, reason) => {
+      if (APP_MODE === 'demo') {
+        const clean = reason.trim();
+        if (!clean) return { ok: false, error: 'Vui lòng nhập lý do từ chối.' };
+        const target = state.loans.find((l) => l.id === loanId);
+        if (!target || target.status !== 'Chờ duyệt mượn') {
+          return { ok: false, error: 'Phiếu mượn không ở trạng thái chờ duyệt.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          loans: prev.loans.map((l) =>
+            l.id === loanId
+              ? { ...l, status: 'Từ chối mượn', rejectReason: clean }
+              : l
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}_${loanId}`,
+              userId: target.userId,
+              text: `Yêu cầu mượn "${target.bookTitle}" bị từ chối: ${clean}`,
+              createdAt: nowIso,
+              read: false,
+              target: 'loans',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}_${loanId}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Từ chối mượn sách',
+              target: target.bookTitle,
+              reason: clean,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/staff/loans/${loanId}/reject`, { reason });
-      }),
+      });
+    },
 
-    requestReturn: (loanId) =>
-      runMutation(async () => {
+    requestReturn: async (loanId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.loans.find((l) => l.id === loanId);
+        if (!target || target.status !== 'Đang mượn') {
+          return { ok: false, error: 'Chỉ phiếu đang mượn mới có thể yêu cầu trả.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          loans: prev.loans.map((l) =>
+            l.id === loanId
+              ? { ...l, status: 'Chờ duyệt trả', returnRequestedAt: nowIso }
+              : l
+          ),
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/loans/${loanId}/return-request`);
-      }),
+      });
+    },
 
-    approveReturn: (loanId) =>
-      runMutation(async () => {
+    approveReturn: async (loanId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.loans.find((l) => l.id === loanId);
+        if (!target || target.status !== 'Chờ duyệt trả') {
+          return { ok: false, error: 'Phiếu không ở trạng thái chờ duyệt trả.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        const approver = meUser?.name ?? meUser?.id ?? 'Thủ thư';
+        setState((prev) => ({
+          ...prev,
+          loans: prev.loans.map((l) =>
+            l.id === loanId
+              ? {
+                  ...l,
+                  status: 'Đã trả',
+                  returnedAt: nowIso,
+                  returnApprovedBy: approver,
+                }
+              : l
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}_${loanId}`,
+              userId: target.userId,
+              text: `Trả sách "${target.bookTitle}" đã được xác nhận.`,
+              createdAt: nowIso,
+              read: false,
+              target: 'history',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}_${loanId}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Xác nhận trả sách',
+              target: target.bookTitle,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/staff/loans/${loanId}/return/approve`);
-      }),
+      });
+    },
 
-    rejectReturn: (loanId, reason) =>
-      runMutation(async () => {
+    rejectReturn: async (loanId, reason) => {
+      if (APP_MODE === 'demo') {
+        const clean = reason.trim();
+        if (!clean) return { ok: false, error: 'Vui lòng nhập lý do từ chối.' };
+        const target = state.loans.find((l) => l.id === loanId);
+        if (!target || target.status !== 'Chờ duyệt trả') {
+          return { ok: false, error: 'Phiếu không ở trạng thái chờ duyệt trả.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          loans: prev.loans.map((l) =>
+            l.id === loanId
+              ? { ...l, status: 'Đang mượn', returnRejectReason: clean }
+              : l
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}_${loanId}`,
+              userId: target.userId,
+              text: `Yêu cầu trả "${target.bookTitle}" bị từ chối: ${clean}`,
+              createdAt: nowIso,
+              read: false,
+              target: 'loans',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}_${loanId}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Từ chối trả sách',
+              target: target.bookTitle,
+              reason: clean,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post(`/staff/loans/${loanId}/return/reject`, { reason });
-      }),
+      });
+    },
 
     addBook: async (b) => {
       if (APP_MODE === 'demo') {
@@ -1093,8 +1442,150 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     },
 
+    bulkUpdateBooks: async (ids, patch) => {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) {
+        return { ok: false, error: 'Chưa chọn đầu sách nào.' };
+      }
+      if (APP_MODE === 'demo') {
+        const idSet = new Set(uniqueIds);
+        const openMap = buildOpenCountMap(state.loans);
+        let updatedCount = 0;
+        let skippedCount = 0;
+
+        const nextBooks = state.books.map((b) => {
+          if (!idSet.has(b.id)) return b;
+          const open = openMap.get(b.id) ?? 0;
+          if (patch.total !== undefined && patch.total < open) {
+            skippedCount++;
+            return b;
+          }
+          updatedCount++;
+          return {
+            ...b,
+            ...(patch.column !== undefined ? { column: patch.column.trim() } : {}),
+            ...(patch.type !== undefined ? { type: patch.type } : {}),
+            ...(patch.total !== undefined ? { total: patch.total } : {}),
+            ...(patch.note !== undefined ? { note: patch.note.trim() } : {}),
+          };
+        });
+
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          books: nextBooks,
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Cập nhật hàng loạt sách',
+              target: `${updatedCount} đầu sách`,
+              reason: skippedCount > 0 ? `Bỏ qua ${skippedCount} sách do số lượng nhỏ hơn giao dịch mở` : undefined,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true, updatedCount, skippedCount };
+      }
+
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
+        const res = await api.post<{
+          data: { updatedCount: number; skippedCount: number };
+        }>('/staff/books/bulk-update', {
+          bookIds: uniqueIds,
+          ...(patch.column !== undefined ? { column: patch.column.trim() } : {}),
+          ...(patch.type !== undefined ? { type: BOOK_TYPE_TO_API[patch.type] } : {}),
+          ...(patch.total !== undefined ? { totalCopies: patch.total } : {}),
+          ...(patch.note !== undefined ? { note: patch.note.trim() } : {}),
+        });
+        await loadForUser(meUser);
+        return {
+          ok: true,
+          updatedCount: res.data.updatedCount,
+          skippedCount: res.data.skippedCount,
+        };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
+    },
+
+    bulkDeleteBooks: async (ids) => {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) {
+        return { ok: false, error: 'Chưa chọn đầu sách nào.' };
+      }
+      if (APP_MODE === 'demo') {
+        const idSet = new Set(uniqueIds);
+        const openMap = buildOpenCountMap(state.loans);
+        let deletedCount = 0;
+        let skippedCount = 0;
+
+        const nextBooks = state.books.filter((b) => {
+          if (!idSet.has(b.id)) return true;
+          const open = openMap.get(b.id) ?? 0;
+          if (open > 0) {
+            skippedCount++;
+            return true;
+          }
+          deletedCount++;
+          return false;
+        });
+
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          books: nextBooks,
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Xóa hàng loạt sách',
+              target: `${deletedCount} đầu sách`,
+              reason: skippedCount > 0 ? `Bỏ qua ${skippedCount} sách đang có giao dịch mở` : undefined,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true, deletedCount, skippedCount };
+      }
+
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
+        const res = await api.post<{
+          data: { deletedCount: number; skippedCount: number };
+        }>('/staff/books/bulk-delete', {
+          bookIds: uniqueIds,
+        });
+        await loadForUser(meUser);
+        return {
+          ok: true,
+          deletedCount: res.data.deletedCount,
+          skippedCount: res.data.skippedCount,
+        };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
+    },
+
     markRead: async (id) => {
-      await api.patch(`/notifications/${id}`);
+      if (APP_MODE !== 'demo') {
+        await api.patch(`/notifications/${id}`);
+      }
       setState((prev) => ({
         ...prev,
         notifications: prev.notifications.map((n) =>
@@ -1104,13 +1595,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     markAllRead: async () => {
-      const unread = state.notifications.filter((n) => !n.read);
-      await Promise.all(
-        unread.map((n) => api.patch(`/notifications/${n.id}`))
-      );
+      if (APP_MODE !== 'demo') {
+        const unread = state.notifications.filter((n) => !n.read);
+        await Promise.all(
+          unread.map((n) => api.patch(`/notifications/${n.id}`))
+        );
+      }
       setState((prev) => ({
         ...prev,
-        notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+        notifications: prev.notifications.map((n) =>
+          APP_MODE === 'demo' && meUser && n.userId !== meUser.id
+            ? n
+            : { ...n, read: true }
+        ),
       }));
     },
 
@@ -1120,8 +1617,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     resetDemo: () => {
       if (APP_MODE === 'demo') {
-        localStorage.removeItem(DEMO_KEY);
-        const fresh = initialDemoState();
+        void clearDemoState();
+        const fresh = defaultDemoState();
         setMeUser(null);
         setState(fresh);
         return;
@@ -1129,8 +1626,49 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void refresh();
     },
 
-    createInternalUser: (u) =>
-      runMutation(async () => {
+    createInternalUser: async (u) => {
+      if (APP_MODE === 'demo') {
+        const dup = state.users.some(
+          (x) => x.phone === u.phone || x.cccd === u.cccd
+        );
+        if (dup) {
+          return {
+            ok: false,
+            error: 'Số điện thoại hoặc CCCD đã được đăng ký.',
+          };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        const newUser: User = {
+          id: `U${Date.now()}`,
+          name: u.name.trim(),
+          phone: u.phone.trim(),
+          cccd: u.cccd.trim(),
+          password: 'tam1234',
+          role: u.role,
+          avatar: null,
+          status: 'Đã duyệt',
+          consentAt: nowIso,
+          createdAt: nowIso,
+          mustChangePassword: true,
+        };
+        setState((prev) => ({
+          ...prev,
+          users: [newUser, ...prev.users],
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Admin',
+              actorRole: meUser?.role ?? 'AD',
+              action: 'Tạo tài khoản nội bộ',
+              target: `${newUser.name} (${newUser.role})`,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.post('/admin/users', {
           name: u.name,
           phone: u.phone,
@@ -1138,17 +1676,71 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           password: 'tam1234',
           role: u.role,
         });
-      }),
+      });
+    },
 
-    setRole: (userId, role) =>
-      runMutation(async () => {
+    setRole: async (userId, role) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === userId ? { ...u, role } : u
+          ),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Admin',
+              actorRole: meUser?.role ?? 'AD',
+              action: 'Đổi vai trò',
+              target: `${target.name} → ${role}`,
+            },
+            ...prev.logs,
+          ],
+        }));
+        if (meUser?.id === userId) {
+          setMeUser({ ...meUser, role });
+        }
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.patch(`/admin/users/${userId}`, { role });
-      }),
+      });
+    },
 
-    resetPassword: (userId) =>
-      runMutation(async () => {
+    resetPassword: async (userId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === userId
+              ? { ...u, password: 'tam1234', mustChangePassword: true }
+              : u
+          ),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Admin',
+              actorRole: meUser?.role ?? 'AD',
+              action: 'Đặt lại mật khẩu mặc định',
+              target: target.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
         await api.patch(`/admin/users/${userId}`, { resetPassword: 'tam1234' });
-      }),
+      });
+    },
   };
 
   return <StoreCtx.Provider value={ctx}>{children}</StoreCtx.Provider>;

@@ -339,29 +339,67 @@ export const catalogService = {
       throw Errors.validation('Tệp Excel không có dữ liệu sách để nhập');
     }
 
-    const hasColumn = hasBookHeader(headers, ['cot', 'column', 'vi tri', 'location']);
+    const hasColumn = hasBookHeader(headers, ['cot', 'column', 'vi tri', 'location', 'ke', 'ke sach']);
     const hasCode = hasBookHeader(headers, ['ma sach', 'ma', 'code']);
     const hasTitle = hasBookHeader(headers, ['ten sach', 'ten', 'title']);
-    const hasType = hasBookHeader(headers, ['loai sach', 'loai', 'type']);
-    const hasTotal = hasBookHeader(headers, ['so luong', 'total', 'totalcopies']);
+    const hasType = hasBookHeader(headers, ['loai sach', 'loai', 'type', 'the loai']);
+    const hasTotal = hasBookHeader(headers, ['so luong', 'total', 'totalcopies', 'sl']);
     if (!hasColumn || !hasCode || !hasTitle || !hasType || !hasTotal) {
       throw Errors.validation(
         'Thiếu cột bắt buộc trong tệp Excel (cần có: Cột, Mã sách, Tên sách, Loại sách, Số lượng)'
       );
     }
 
+    const existingBooks = await BookModel.find({})
+      .select('_id legacyId code active')
+      .lean();
+    const idMap = new Map<
+      string,
+      { _id: mongoose.Types.ObjectId; code: string; active: boolean }
+    >();
+    const legacyIdMap = new Map<
+      string,
+      { _id: mongoose.Types.ObjectId; code: string; active: boolean }
+    >();
+    const codeMap = new Map<string, string>();
+
+    for (const b of existingBooks) {
+      const idStr = String(b._id);
+      const entry = {
+        _id: b._id as mongoose.Types.ObjectId,
+        code: b.code || '',
+        active: Boolean(b.active),
+      };
+      idMap.set(idStr, entry);
+      if (b.legacyId) {
+        legacyIdMap.set(b.legacyId, entry);
+      }
+      if (b.active && b.code) {
+        codeMap.set(b.code.trim().toLowerCase(), idStr);
+      }
+    }
+
+    const openCounts = await LoanModel.aggregate([
+      { $match: { status: { $in: OPEN_LOAN_STATUSES } } },
+      { $group: { _id: '$bookId', count: { $sum: 1 } } },
+    ]);
+    const openLoansMap = new Map<string, number>(
+      openCounts.map((row) => [String(row._id), row.count])
+    );
+
     const errors: ImportRowError[] = [];
+    const bulkOps: Record<string, unknown>[] = [];
     let createdCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
 
     for (const { rowNumber, values } of rows) {
       const idRaw = pickBookField(values, ['id']);
-      const column = pickBookField(values, ['cot', 'column', 'vi tri', 'location']);
+      const column = pickBookField(values, ['cot', 'column', 'vi tri', 'location', 'ke', 'ke sach']);
       const code = pickBookField(values, ['ma sach', 'ma', 'code']);
       const title = pickBookField(values, ['ten sach', 'ten', 'title']);
-      const typeRaw = pickBookField(values, ['loai sach', 'loai', 'type']);
-      const totalRaw = pickBookField(values, ['so luong', 'total', 'totalcopies']);
+      const typeRaw = pickBookField(values, ['loai sach', 'loai', 'type', 'the loai']);
+      const totalRaw = pickBookField(values, ['so luong', 'total', 'totalcopies', 'sl']);
       const note = pickBookField(values, ['ghi chu', 'note']);
 
       if (!column) {
@@ -395,30 +433,30 @@ export const catalogService = {
         continue;
       }
       const totalCopies = Number(totalRaw);
+      const codeLower = code.trim().toLowerCase();
 
-      let existing = null;
-      if (idRaw) {
-        if (mongoose.Types.ObjectId.isValid(idRaw)) {
-          existing = await BookModel.findById(idRaw);
-        }
-        if (!existing) {
-          existing = await BookModel.findOne({ legacyId: idRaw });
-        }
-      }
+      let existing = idRaw
+        ? idMap.get(idRaw) ?? legacyIdMap.get(idRaw) ?? null
+        : null;
       if (!existing) {
-        existing = await BookModel.findOne({
-          active: true,
-          code: { $regex: `^${escapeRegex(code)}$`, $options: 'i' },
-        });
+        const ownerId = codeMap.get(codeLower);
+        if (ownerId && ownerId.startsWith('__new_')) {
+          errors.push({
+            row: rowNumber,
+            message: `Mã sách "${code}" bị trùng lặp trong tệp Excel`,
+          });
+          skippedCount++;
+          continue;
+        }
+        if (ownerId) {
+          existing = idMap.get(ownerId) ?? null;
+        }
       }
 
       if (existing) {
-        const duplicateCode = await BookModel.findOne({
-          _id: { $ne: existing._id },
-          active: true,
-          code: { $regex: `^${escapeRegex(code)}$`, $options: 'i' },
-        }).lean();
-        if (duplicateCode) {
+        const existingIdStr = String(existing._id);
+        const ownerId = codeMap.get(codeLower);
+        if (ownerId && ownerId !== existingIdStr) {
           errors.push({
             row: rowNumber,
             message: `Mã sách "${code}" đã thuộc về đầu sách khác`,
@@ -427,10 +465,7 @@ export const catalogService = {
           continue;
         }
 
-        const openLoans = await LoanModel.countDocuments({
-          bookId: existing._id,
-          status: { $in: OPEN_LOAN_STATUSES },
-        });
+        const openLoans = openLoansMap.get(existingIdStr) ?? 0;
         if (totalCopies < openLoans) {
           errors.push({
             row: rowNumber,
@@ -440,30 +475,57 @@ export const catalogService = {
           continue;
         }
 
+        const oldCodeLower = existing.code.trim().toLowerCase();
+        if (oldCodeLower && oldCodeLower !== codeLower && codeMap.get(oldCodeLower) === existingIdStr) {
+          codeMap.delete(oldCodeLower);
+        }
+        codeMap.set(codeLower, existingIdStr);
         existing.code = code;
-        existing.column = column;
-        existing.location = column;
-        existing.title = title;
-        existing.type = parsedType.type;
-        existing.totalCopies = totalCopies;
-        existing.note = note;
         existing.active = true;
-        await existing.save();
+
+        bulkOps.push({
+          updateOne: {
+            filter: { _id: existing._id },
+            update: {
+              $set: {
+                code,
+                column,
+                location: column,
+                title,
+                type: parsedType.type,
+                totalCopies,
+                note,
+                active: true,
+              },
+            },
+          },
+        });
         updatedCount++;
         continue;
       }
 
-      await BookModel.create({
-        code,
-        column,
-        location: column,
-        title,
-        type: parsedType.type,
-        totalCopies,
-        note,
-        active: true,
+      codeMap.set(codeLower, `__new_${rowNumber}`);
+      bulkOps.push({
+        insertOne: {
+          document: {
+            code,
+            column,
+            location: column,
+            title,
+            type: parsedType.type,
+            totalCopies,
+            note,
+            active: true,
+          },
+        },
       });
       createdCount++;
+    }
+
+    const CHUNK_SIZE = 1000;
+    for (let i = 0; i < bulkOps.length; i += CHUNK_SIZE) {
+      const chunk = bulkOps.slice(i, i + CHUNK_SIZE);
+      await BookModel.bulkWrite(chunk as any, { ordered: false });
     }
 
     await auditService.log({
@@ -482,5 +544,157 @@ export const catalogService = {
       skippedCount,
       errors,
     };
+  },
+
+  async bulkUpdateBooks(
+    bookIds: string[],
+    updates: {
+      column?: string;
+      type?: BookType;
+      totalCopies?: number;
+      note?: string;
+    },
+    actorId: string,
+    actorRole: Role
+  ): Promise<{ updatedCount: number; skippedCount: number }> {
+    const uniqueIds = Array.from(new Set(bookIds));
+    const hasFields =
+      updates.column !== undefined ||
+      updates.type !== undefined ||
+      updates.totalCopies !== undefined ||
+      updates.note !== undefined;
+    if (!hasFields) {
+      throw Errors.validation('Vui lòng chọn ít nhất một trường để cập nhật');
+    }
+
+    const validObjectIds = uniqueIds
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    if (validObjectIds.length === 0) {
+      return { updatedCount: 0, skippedCount: uniqueIds.length };
+    }
+
+    const found = await BookModel.find({
+      _id: { $in: validObjectIds },
+      active: true,
+    })
+      .select('_id')
+      .lean();
+    const foundIds = found.map((b) => b._id as mongoose.Types.ObjectId);
+
+    let eligibleIds = foundIds;
+    if (updates.totalCopies !== undefined && foundIds.length > 0) {
+      const openCounts = await LoanModel.aggregate([
+        {
+          $match: {
+            bookId: { $in: foundIds },
+            status: { $in: OPEN_LOAN_STATUSES },
+          },
+        },
+        { $group: { _id: '$bookId', count: { $sum: 1 } } },
+      ]);
+      const openMap = new Map<string, number>(
+        openCounts.map((row) => [String(row._id), row.count])
+      );
+      eligibleIds = foundIds.filter(
+        (id) => updates.totalCopies! >= (openMap.get(String(id)) ?? 0)
+      );
+    }
+
+    const setFields: Record<string, unknown> = {};
+    if (updates.column !== undefined) {
+      const col = updates.column.trim();
+      setFields.column = col;
+      setFields.location = col;
+    }
+    if (updates.type !== undefined) setFields.type = updates.type;
+    if (updates.totalCopies !== undefined) setFields.totalCopies = updates.totalCopies;
+    if (updates.note !== undefined) setFields.note = updates.note.trim();
+
+    const CHUNK_SIZE = 1000;
+    for (let i = 0; i < eligibleIds.length; i += CHUNK_SIZE) {
+      const chunk = eligibleIds.slice(i, i + CHUNK_SIZE);
+      await BookModel.updateMany({ _id: { $in: chunk } }, { $set: setFields });
+    }
+
+    const updatedCount = eligibleIds.length;
+    const skippedCount = uniqueIds.length - updatedCount;
+
+    await auditService.log({
+      actorId,
+      actorRole,
+      action: 'BOOKS_BULK_UPDATED',
+      targetType: 'Book',
+      targetId: `updated:${updatedCount}`,
+      reason: skippedCount > 0 ? `Bỏ qua ${skippedCount} đầu sách` : undefined,
+    });
+
+    return { updatedCount, skippedCount };
+  },
+
+  async bulkDeleteBooks(
+    bookIds: string[],
+    actorId: string,
+    actorRole: Role
+  ): Promise<{ deletedCount: number; skippedCount: number }> {
+    const uniqueIds = Array.from(new Set(bookIds));
+    const validObjectIds = uniqueIds
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    if (validObjectIds.length === 0) {
+      return { deletedCount: 0, skippedCount: uniqueIds.length };
+    }
+
+    const found = await BookModel.find({
+      _id: { $in: validObjectIds },
+      active: true,
+    })
+      .select('_id')
+      .lean();
+    const foundIds = found.map((b) => b._id as mongoose.Types.ObjectId);
+
+    let eligibleIds = foundIds;
+    if (foundIds.length > 0) {
+      const openCounts = await LoanModel.aggregate([
+        {
+          $match: {
+            bookId: { $in: foundIds },
+            status: { $in: OPEN_LOAN_STATUSES },
+          },
+        },
+        { $group: { _id: '$bookId', count: { $sum: 1 } } },
+      ]);
+      const openMap = new Map<string, number>(
+        openCounts.map((row) => [String(row._id), row.count])
+      );
+      eligibleIds = foundIds.filter(
+        (id) => (openMap.get(String(id)) ?? 0) === 0
+      );
+    }
+
+    const CHUNK_SIZE = 1000;
+    for (let i = 0; i < eligibleIds.length; i += CHUNK_SIZE) {
+      const chunk = eligibleIds.slice(i, i + CHUNK_SIZE);
+      await BookModel.updateMany(
+        { _id: { $in: chunk } },
+        { $set: { active: false } }
+      );
+    }
+
+    const deletedCount = eligibleIds.length;
+    const skippedCount = uniqueIds.length - deletedCount;
+
+    await auditService.log({
+      actorId,
+      actorRole,
+      action: 'BOOKS_BULK_DELETED',
+      targetType: 'Book',
+      targetId: `deleted:${deletedCount}`,
+      reason: skippedCount > 0 ? `Bỏ qua ${skippedCount} sách còn giao dịch mở` : undefined,
+    });
+
+    return { deletedCount, skippedCount };
   },
 };

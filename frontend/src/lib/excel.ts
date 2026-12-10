@@ -242,11 +242,11 @@ export async function importBooksExcelDemo(
     throw new Error('Tệp Excel không có dữ liệu sách để nhập');
   }
 
-  const hasColumn = hasHeader(headers, ['cot', 'column', 'vi tri', 'location']);
+  const hasColumn = hasHeader(headers, ['cot', 'column', 'vi tri', 'location', 'ke', 'ke sach']);
   const hasCode = hasHeader(headers, ['ma sach', 'ma', 'code']);
   const hasTitle = hasHeader(headers, ['ten sach', 'ten', 'title']);
-  const hasType = hasHeader(headers, ['loai sach', 'loai', 'type']);
-  const hasTotal = hasHeader(headers, ['so luong', 'total', 'totalcopies']);
+  const hasType = hasHeader(headers, ['loai sach', 'loai', 'type', 'the loai']);
+  const hasTotal = hasHeader(headers, ['so luong', 'total', 'totalcopies', 'sl']);
   if (!hasColumn || !hasCode || !hasTitle || !hasType || !hasTotal) {
     throw new Error(
       'Thiếu cột bắt buộc trong tệp Excel (cần có: Cột, Mã sách, Tên sách, Loại sách, Số lượng)'
@@ -254,6 +254,18 @@ export async function importBooksExcelDemo(
   }
 
   const nextBooks = [...existingBooks];
+  const initialLength = nextBooks.length;
+  const idToIndex = new Map<string, number>();
+  const codeToIndex = new Map<string, number>();
+  for (let i = 0; i < nextBooks.length; i++) {
+    const b = nextBooks[i];
+    idToIndex.set(b.id, i);
+    const codeKey = b.code.trim().toLowerCase();
+    if (codeKey && !codeToIndex.has(codeKey)) {
+      codeToIndex.set(codeKey, i);
+    }
+  }
+
   const errors: ImportRowError[] = [];
   let createdCount = 0;
   let updatedCount = 0;
@@ -261,11 +273,11 @@ export async function importBooksExcelDemo(
 
   for (const { rowNumber, values } of rows) {
     const idRaw = pickField(values, ['id']);
-    const column = pickField(values, ['cot', 'column', 'vi tri', 'location']);
+    const column = pickField(values, ['cot', 'column', 'vi tri', 'location', 'ke', 'ke sach']);
     const code = pickField(values, ['ma sach', 'ma', 'code']);
     const title = pickField(values, ['ten sach', 'ten', 'title']);
-    const typeRaw = pickField(values, ['loai sach', 'loai', 'type']);
-    const totalRaw = pickField(values, ['so luong', 'total', 'totalcopies']);
+    const typeRaw = pickField(values, ['loai sach', 'loai', 'type', 'the loai']);
+    const totalRaw = pickField(values, ['so luong', 'total', 'totalcopies', 'sl']);
     const note = pickField(values, ['ghi chu', 'note']);
 
     if (!column) {
@@ -295,20 +307,17 @@ export async function importBooksExcelDemo(
       continue;
     }
     const total = Number(totalRaw);
+    const newCodeKey = code.trim().toLowerCase();
 
-    let idx = idRaw ? nextBooks.findIndex((b) => b.id === idRaw) : -1;
+    let idx = idRaw ? (idToIndex.get(idRaw) ?? -1) : -1;
     if (idx === -1) {
-      idx = nextBooks.findIndex(
-        (b) => b.code.trim().toLowerCase() === code.trim().toLowerCase()
-      );
+      idx = codeToIndex.get(newCodeKey) ?? -1;
     }
 
     if (idx >= 0) {
       const target = nextBooks[idx];
-      const dupCode = nextBooks.some(
-        (b, i) => i !== idx && b.code.trim().toLowerCase() === code.trim().toLowerCase()
-      );
-      if (dupCode) {
+      const existingCodeOwner = codeToIndex.get(newCodeKey);
+      if (existingCodeOwner !== undefined && existingCodeOwner !== idx) {
         errors.push({
           row: rowNumber,
           message: `Mã sách "${code}" đã thuộc về đầu sách khác`,
@@ -325,6 +334,13 @@ export async function importBooksExcelDemo(
         skippedCount++;
         continue;
       }
+      const oldCodeKey = target.code.trim().toLowerCase();
+      if (oldCodeKey !== newCodeKey) {
+        if (codeToIndex.get(oldCodeKey) === idx) {
+          codeToIndex.delete(oldCodeKey);
+        }
+        codeToIndex.set(newCodeKey, idx);
+      }
       nextBooks[idx] = {
         ...target,
         code,
@@ -338,7 +354,7 @@ export async function importBooksExcelDemo(
       continue;
     }
 
-    nextBooks.unshift({
+    const newBook: Book = {
       id: `B${Date.now()}_${rowNumber}`,
       code,
       column,
@@ -346,12 +362,21 @@ export async function importBooksExcelDemo(
       type: parsedType.type,
       total,
       note,
-    });
+    };
+    const newIdx = nextBooks.length;
+    nextBooks.push(newBook);
+    idToIndex.set(newBook.id, newIdx);
+    codeToIndex.set(newCodeKey, newIdx);
     createdCount++;
   }
 
+  const orderedBooks =
+    nextBooks.length > initialLength
+      ? [...nextBooks.slice(initialLength).reverse(), ...nextBooks.slice(0, initialLength)]
+      : nextBooks;
+
   return {
-    books: nextBooks,
+    books: orderedBooks,
     summary: {
       totalRows: rows.length,
       createdCount,

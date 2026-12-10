@@ -14,7 +14,8 @@ import { Button } from './components/ui';
 import { BORROWER_ROLES, type Role } from './types';
 
 function Home() {
-  const { me } = useStore();
+  const { me, state } = useStore();
+  if (state.authLoading) return <div className="empty"><div className="empty-title">Đang tải dữ liệu…</div></div>;
   if (!me) return <Navigate to="/dang-nhap" replace />;
   if ((BORROWER_ROLES as Role[]).includes(me.role)) return <BorrowerDashboard />;
   if (me.role === 'TT') return <LibrarianDashboard />;
@@ -72,6 +73,7 @@ function AppShellWithDemo() {
 function DemoPanel() {
   const { state, me, setToday, resetDemo, login, logout } = useStore();
   const [open, setOpen] = useState(false);
+  const demoUsers = state.users.length > 0 ? state.users : SEED_USERS;
   if (!open) return (
     <button className="demo-fab" onClick={() => setOpen(true)} aria-label="Mở bảng demo">Demo</button>
   );
@@ -89,15 +91,15 @@ function DemoPanel() {
         <span className="field-label">Đổi tài khoản demo</span>
         <select
           value={me?.id ?? ''}
-          onChange={(e) => {
-            const u = SEED_USERS.find((x) => x.id === e.target.value);
+          onChange={async (e) => {
+            const u = demoUsers.find((x) => x.id === e.target.value);
             if (!u) return;
-            logout();
-            login(u.cccd, u.password);
+            await logout();
+            await login(u.cccd || u.phone, u.password);
           }}
         >
           <option value="">— Chọn tài khoản —</option>
-          {SEED_USERS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          {demoUsers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
         </select>
       </label>
       <div className="demo-row">

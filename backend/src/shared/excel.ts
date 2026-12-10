@@ -91,8 +91,8 @@ export async function buildWorkbookBuffer(
     };
   });
 
-  for (const row of rows) {
-    sheet.addRow(row);
+  if (rows.length > 0) {
+    sheet.addRows(rows);
   }
 
   columns.forEach((col, index) => {
@@ -134,8 +134,8 @@ export async function parseFirstSheet(buffer: Buffer): Promise<{
   });
 
   const rows: Array<{ rowNumber: number; values: Record<string, string> }> = [];
-  for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
-    const row = sheet.getRow(rowNumber);
+  sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber < 2) return;
     const values: Record<string, string> = {};
     let hasValue = false;
 
@@ -148,7 +148,7 @@ export async function parseFirstSheet(buffer: Buffer): Promise<{
     if (hasValue) {
       rows.push({ rowNumber, values });
     }
-  }
+  });
 
   return { headers, rows };
 }

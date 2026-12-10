@@ -55,7 +55,8 @@ export function navFor(role: Role) {
 }
 
 export function RequireRole({ roles, children }: { roles: Role[]; children: ReactNode }) {
-  const { me } = useStore();
+  const { me, state } = useStore();
+  if (state.authLoading) return <div className="empty"><div className="empty-title">Đang tải dữ liệu…</div></div>;
   if (!me) return <Navigate to="/dang-nhap" replace />;
   if (!roles.includes(me.role)) return <Navigate to="/" replace />; // BRS BR-37, UAT-020
   return <>{children}</>;
@@ -77,6 +78,7 @@ export function AppShell() {
     return () => document.removeEventListener('mousedown', onDoc);
   }, []);
 
+  if (state.authLoading) return <div className="empty"><div className="empty-title">Đang tải dữ liệu…</div></div>;
   if (!me) return <Navigate to="/dang-nhap" replace />;
 
   const mine = state.notifications.filter((n) => n.userId === me.id);

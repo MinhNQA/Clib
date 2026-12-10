@@ -31,6 +31,22 @@ const updateBookSchema = z.object({
   }),
 });
 
+const bulkUpdateBooksSchema = z.object({
+  body: z.object({
+    bookIds: z.array(z.string().min(1)).min(1),
+    column: z.string().trim().min(1).optional(),
+    type: z.enum(['TEXTBOOK', 'REFERENCE', 'NOVEL', 'OTHER']).optional(),
+    totalCopies: z.number().int().min(0).optional(),
+    note: z.string().optional(),
+  }),
+});
+
+const bulkDeleteBooksSchema = z.object({
+  body: z.object({
+    bookIds: z.array(z.string().min(1)).min(1),
+  }),
+});
+
 catalogRouter.get('/books', authenticate, catalogController.listPublic);
 catalogRouter.get(
   '/staff/books',
@@ -57,6 +73,20 @@ catalogRouter.post(
   authorize('TT'),
   validate(createBookSchema),
   catalogController.create
+);
+catalogRouter.post(
+  '/staff/books/bulk-update',
+  authenticate,
+  authorize('TT'),
+  validate(bulkUpdateBooksSchema),
+  catalogController.bulkUpdate
+);
+catalogRouter.post(
+  '/staff/books/bulk-delete',
+  authenticate,
+  authorize('TT'),
+  validate(bulkDeleteBooksSchema),
+  catalogController.bulkDelete
 );
 catalogRouter.patch(
   '/staff/books/:id',

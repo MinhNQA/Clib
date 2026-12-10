@@ -1,7 +1,8 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { useStore, available, isOverdue, openCount } from '../store/store';
-import type { Book, BookInput } from '../types';
+import { useStore, isOverdue, openCount } from '../store/store';
+import { OPEN_LOAN_STATUSES, type Book, type BookInput } from '../types';
+import { APP_MODE } from '../lib/api';
 import { Badge, Button, Dialog, Empty, Field, Kpi, PAGE_SIZE, PageHeader, Pager } from '../components/ui';
 import { ExcelImportDialog } from '../components/ExcelImportDialog';
 import { useToast } from '../components/shell';
@@ -79,14 +80,35 @@ export const BOOK_TYPES: Book['type'][] = ['Giáo trình', 'Tham khảo', 'Tiể
 
 export function BookCatalogSection({
   renderActions,
+  selectable = false,
+  selectedIds,
+  onSelectionChange,
 }: {
   renderActions?: (book: Book, avail: number) => ReactNode;
+  selectable?: boolean;
+  selectedIds?: Set<string>;
+  onSelectionChange?: (next: Set<string>) => void;
 }) {
   const { state } = useStore();
   const [q, setQ] = useState('');
   const [type, setType] = useState('');
   const [col, setCol] = useState('');
   const [page, setPage] = useState(1);
+
+  const openMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const l of state.loans) {
+      if (l.bookId && OPEN_LOAN_STATUSES.includes(l.status)) {
+        map.set(l.bookId, (map.get(l.bookId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [state.loans]);
+
+  const availOf = (b: Book) =>
+    APP_MODE === 'live' && b.availableCopies !== undefined
+      ? b.availableCopies
+      : Math.max(0, b.total - (openMap.get(b.id) ?? 0));
 
   const columns = useMemo(
     () =>
@@ -112,6 +134,29 @@ export function BookCatalogSection({
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const safePage = Math.min(page, pages);
   const slice = rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  const showSelect = selectable && !!selectedIds && !!onSelectionChange;
+  const allOnPage = showSelect && slice.length > 0 && slice.every((b) => selectedIds.has(b.id));
+  const hasUnselectedFiltered = showSelect && rows.some((r) => !selectedIds.has(r.id));
+
+  const toggleRow = (id: string) => {
+    if (!showSelect) return;
+    const next = new Set(selectedIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    onSelectionChange(next);
+  };
+
+  const togglePage = () => {
+    if (!showSelect) return;
+    const next = new Set(selectedIds);
+    if (allOnPage) {
+      slice.forEach((b) => next.delete(b.id));
+    } else {
+      slice.forEach((b) => next.add(b.id));
+    }
+    onSelectionChange(next);
+  };
 
   return (
     <>
@@ -154,6 +199,35 @@ export function BookCatalogSection({
           ))}
         </select>
       </div>
+      {showSelect && rows.length > 0 && selectedIds.size > 0 && (
+        <div className="card toolbar" style={{ justifyContent: 'space-between' }}>
+          <span>
+            Đã chọn <strong>{selectedIds.size}</strong> đầu sách
+          </span>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {hasUnselectedFiltered && (
+              <Button
+                variant="outline"
+                className="btn-sm"
+                onClick={() => {
+                  const next = new Set(selectedIds);
+                  rows.forEach((r) => next.add(r.id));
+                  onSelectionChange(next);
+                }}
+              >
+                Chọn tất cả {rows.length} kết quả lọc
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              className="btn-sm"
+              onClick={() => onSelectionChange(new Set())}
+            >
+              Bỏ chọn
+            </Button>
+          </div>
+        </div>
+      )}
       <div className="card">
         {rows.length === 0 ? (
           <Empty
@@ -165,6 +239,17 @@ export function BookCatalogSection({
             <table>
               <thead>
                 <tr>
+                  {showSelect && (
+                    <th>
+                      <input
+                        type="checkbox"
+                        style={{ width: 'auto' }}
+                        checked={allOnPage}
+                        onChange={togglePage}
+                        aria-label="Chọn tất cả sách trên trang"
+                      />
+                    </th>
+                  )}
                   <th>Cột</th>
                   <th>Mã</th>
                   <th>Tên</th>
@@ -176,9 +261,20 @@ export function BookCatalogSection({
               </thead>
               <tbody>
                 {slice.map((b) => {
-                  const av = available(state, b.id);
+                  const av = availOf(b);
                   return (
                     <tr key={b.id}>
+                      {showSelect && (
+                        <td>
+                          <input
+                            type="checkbox"
+                            style={{ width: 'auto' }}
+                            checked={selectedIds.has(b.id)}
+                            onChange={() => toggleRow(b.id)}
+                            aria-label={`Chọn ${b.title}`}
+                          />
+                        </td>
+                      )}
                       <td className="book-col">{b.column || '—'}</td>
                       <td>
                         <span className="book-code">{b.code}</span>
@@ -230,6 +326,8 @@ export function BooksPage({
     addBook,
     updateBook,
     deleteBook,
+    bulkUpdateBooks,
+    bulkDeleteBooks,
     exportBooksExcel,
     importBooksExcel,
   } = useStore();
@@ -238,6 +336,51 @@ export function BooksPage({
   const [del, setDel] = useState<Book | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkDelOpen, setBulkDelOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  useEffect(() => {
+    setSel((prev) => {
+      if (prev.size === 0) return prev;
+      const validIds = new Set(state.books.map((b) => b.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [state.books]);
+
+  const openLoansMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (APP_MODE === 'live') {
+      for (const b of state.books) {
+        if (b.availableCopies !== undefined) {
+          map.set(b.id, Math.max(0, b.total - b.availableCopies));
+        }
+      }
+      return map;
+    }
+    for (const l of state.loans) {
+      if (l.bookId && OPEN_LOAN_STATUSES.includes(l.status)) {
+        map.set(l.bookId, (map.get(l.bookId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [state.books, state.loans]);
+
+  const blockedDeleteCount = useMemo(() => {
+    let blocked = 0;
+    for (const id of sel) {
+      if ((openLoansMap.get(id) ?? 0) > 0) blocked++;
+    }
+    return blocked;
+  }, [sel, openLoansMap]);
+  const deletableCount = sel.size - blockedDeleteCount;
 
   const handleExport = async () => {
     setExportBusy(true);
@@ -249,6 +392,26 @@ export function BooksPage({
     );
   };
 
+  const handleBulkDelete = async () => {
+    setBulkBusy(true);
+    const r = await bulkDeleteBooks(Array.from(sel));
+    setBulkBusy(false);
+    if (!r.ok) {
+      toast(r.error ?? 'Không thể xóa hàng loạt', 'error');
+      return;
+    }
+    setSel(new Set());
+    setBulkDelOpen(false);
+    const deleted = r.deletedCount ?? 0;
+    const skipped = r.skippedCount ?? 0;
+    toast(
+      skipped > 0
+        ? `Đã xóa ${deleted} đầu sách (bỏ qua ${skipped} sách đang có giao dịch mở)`
+        : `Đã xóa ${deleted} đầu sách`,
+      'ok'
+    );
+  };
+
   return (
     <>
       <PageHeader
@@ -256,6 +419,16 @@ export function BooksPage({
         actions={
           (editable || canExcel) && (
             <>
+              {editable && sel.size > 0 && (
+                <>
+                  <Button variant="outline" onClick={() => setBulkEditOpen(true)}>
+                    ✎ Sửa hàng loạt ({sel.size})
+                  </Button>
+                  <Button variant="danger" onClick={() => setBulkDelOpen(true)}>
+                    🗑 Xóa hàng loạt ({sel.size})
+                  </Button>
+                </>
+              )}
               {canExcel && (
                 <>
                   <Button variant="outline" disabled={exportBusy} onClick={handleExport}>
@@ -273,6 +446,9 @@ export function BooksPage({
       />
 
       <BookCatalogSection
+        selectable={editable}
+        selectedIds={sel}
+        onSelectionChange={setSel}
         renderActions={
           editable
             ? (b) => (
@@ -342,6 +518,67 @@ export function BooksPage({
         )}
       </Dialog>
 
+      {editable && bulkEditOpen && (
+        <BulkBookEditDialog
+          count={sel.size}
+          onClose={() => setBulkEditOpen(false)}
+          onSave={async (patch) => {
+            const r = await bulkUpdateBooks(Array.from(sel), patch);
+            if (r.ok) {
+              setSel(new Set());
+              setBulkEditOpen(false);
+              const updated = r.updatedCount ?? 0;
+              const skipped = r.skippedCount ?? 0;
+              toast(
+                skipped > 0
+                  ? `Đã cập nhật ${updated} sách (bỏ qua ${skipped} sách do số lượng nhỏ hơn giao dịch mở)`
+                  : `Đã cập nhật ${updated} đầu sách`,
+                'ok'
+              );
+            }
+            return r;
+          }}
+        />
+      )}
+
+      <Dialog
+        open={editable && bulkDelOpen}
+        danger
+        title={`Xóa hàng loạt (${sel.size} đầu sách)?`}
+        onClose={() => {
+          if (!bulkBusy) setBulkDelOpen(false);
+        }}
+        footer={
+          <>
+            <Button variant="outline" disabled={bulkBusy} onClick={() => setBulkDelOpen(false)}>
+              Hủy
+            </Button>
+            <Button
+              variant="danger"
+              disabled={bulkBusy || deletableCount === 0}
+              onClick={handleBulkDelete}
+            >
+              {bulkBusy ? 'Đang xóa…' : `Xác nhận xóa (${deletableCount})`}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0 }}>
+          Các đầu sách được chọn sẽ bị xóa khỏi danh mục thư viện.
+        </p>
+        {deletableCount === 0 ? (
+          <div className="error-banner">
+            Tất cả {sel.size} đầu sách đã chọn đều còn giao dịch mở nên không thể xóa (BR-32).
+          </div>
+        ) : blockedDeleteCount > 0 ? (
+          <div className="notice warn">
+            <div className="notice-body">
+              <strong>Lưu ý:</strong> {blockedDeleteCount} sách còn giao dịch mở sẽ được giữ lại; {deletableCount} sách hợp lệ sẽ bị xóa (BR-32).
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
+
       {canExcel && (
         <ExcelImportDialog
           open={importOpen}
@@ -350,10 +587,137 @@ export function BooksPage({
           columnsHint="Cột*, Mã sách*, Tên sách*, Loại sách* (Giáo trình / Tham khảo / Tiểu thuyết / Khác), Số lượng*, Ghi chú"
           onClose={() => setImportOpen(false)}
           onDownloadTemplate={() => exportBooksExcel({ template: true })}
-          onImport={(file) => importBooksExcel(file)}
+          onImport={async (file) => {
+            const res = await importBooksExcel(file);
+            if (res.ok) setSel(new Set());
+            return res;
+          }}
         />
       )}
     </>
+  );
+}
+
+function BulkBookEditDialog({
+  count,
+  onClose,
+  onSave,
+}: {
+  count: number;
+  onClose: () => void;
+  onSave: (patch: {
+    column?: string;
+    type?: Book['type'];
+    total?: number;
+    note?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+}) {
+  const [column, setColumn] = useState('');
+  const [type, setType] = useState<Book['type'] | ''>('');
+  const [total, setTotal] = useState('');
+  const [updateNote, setUpdateNote] = useState(false);
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const hasChanges =
+    column.trim() !== '' || type !== '' || total !== '' || updateNote;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    if (!hasChanges) {
+      setErr('Vui lòng nhập hoặc chọn ít nhất một thông tin cần cập nhật.');
+      return;
+    }
+    if (total !== '' && !/^\d+$/.test(total)) {
+      setErr('Số lượng phải là số nguyên >= 0.');
+      return;
+    }
+
+    setSaving(true);
+    const r = await onSave({
+      ...(column.trim() ? { column: column.trim() } : {}),
+      ...(type ? { type } : {}),
+      ...(total !== '' ? { total: Number(total) } : {}),
+      ...(updateNote ? { note: note.trim() } : {}),
+    });
+    setSaving(false);
+    if (!r.ok) setErr(r.error ?? 'Không thể cập nhật hàng loạt');
+  };
+
+  return (
+    <Dialog
+      open
+      title={`Sửa hàng loạt (${count} đầu sách)`}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      footer={null}
+    >
+      <form className="stack" onSubmit={submit} noValidate>
+        <p style={{ margin: 0 }}>
+          Chỉ những trường bạn nhập/chọn mới được áp dụng cho các đầu sách đã chọn; các trường để trống sẽ giữ nguyên.
+        </p>
+        {err && <div className="error-banner">{err}</div>}
+        <Field label="Cột" hint="Để trống nếu giữ nguyên cột hiện tại">
+          <input
+            placeholder="VD: Cột A1"
+            value={column}
+            onChange={(e) => setColumn(e.target.value)}
+          />
+        </Field>
+        <div className="grid-2">
+          <Field label="Loại">
+            <select value={type} onChange={(e) => setType(e.target.value as Book['type'] | '')}>
+              <option value="">— Giữ nguyên —</option>
+              {BOOK_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Số lượng" hint="Sách có giao dịch mở > số mới sẽ bị bỏ qua (BR-30)">
+            <input
+              inputMode="numeric"
+              placeholder="Giữ nguyên"
+              value={total}
+              onChange={(e) => setTotal(e.target.value.replace(/[^\d]/g, ''))}
+            />
+          </Field>
+        </div>
+        <div className="stack" style={{ gap: 6 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              style={{ width: 'auto' }}
+              checked={updateNote}
+              onChange={(e) => setUpdateNote(e.target.checked)}
+            />
+            <span>Cập nhật ghi chú</span>
+          </label>
+          {updateNote && (
+            <Field label="Ghi chú mới" hint="Để trống để xóa ghi chú trên các sách đã chọn">
+              <textarea
+                rows={2}
+                placeholder="Nhập ghi chú áp dụng cho các sách đã chọn…"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </Field>
+          )}
+        </div>
+        <div className="grid-2">
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+            Hủy
+          </Button>
+          <Button type="submit" disabled={saving || !hasChanges}>
+            {saving ? 'Đang cập nhật…' : `Áp dụng (${count})`}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
