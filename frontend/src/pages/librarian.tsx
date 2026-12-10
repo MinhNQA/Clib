@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore, isOverdue, openCount } from '../store/store';
 import { OPEN_LOAN_STATUSES, type Book, type BookInput } from '../types';
@@ -76,7 +76,41 @@ export function LibrarianDashboard() {
 }
 
 // ---------- Bảng danh mục sách dùng chung (Cột | Mã | Tên | Loại | Số lượng | Ghi chú) ----------
-export const BOOK_TYPES: Book['type'][] = ['Giáo trình', 'Tham khảo', 'Tiểu thuyết', 'Khác'];
+export const DEFAULT_BOOK_TYPES: string[] = [
+  'QLKD',
+  'QLNS',
+  'Giáo trình CNOT',
+  'TIN',
+  'PL',
+  'T.A',
+  'tiếng anh',
+  'tiếng trung',
+  'tiếng nga',
+  'tiếng pháp',
+  'tiếng nhật',
+  'CNOT',
+  'CĐT',
+  'UDPM',
+  'TKĐH',
+  'Giáo trình',
+  'nấu ăn',
+  'Y tế sức khỏe',
+  'Lý luận VH',
+  'Luật và NC',
+  'VH - DL',
+  'Nhân vật lịch sử',
+  'Hồ Chí Minh',
+  'VHVN',
+  'VH - Âu Mỹ',
+  'VH Đông Á',
+  'Tạp chí',
+  'nông nghiệp',
+  'VH',
+  'Khéo tay',
+  'Đảng',
+  'SGK 9',
+  'tiếng hàn',
+];
 
 export function BookCatalogSection({
   renderActions,
@@ -118,10 +152,18 @@ export function BookCatalogSection({
     [state.books]
   );
 
+  const bookTypes = useMemo(
+    () =>
+      Array.from(
+        new Set(state.books.map((b) => b.type.trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b, 'vi')),
+    [state.books]
+  );
+
   const rows = useMemo(() => {
     const nq = normalize(q);
     return state.books.filter((b) => {
-      if (type && b.type !== type) return false;
+      if (type && b.type.trim() !== type) return false;
       if (col && b.column.trim() !== col) return false;
       if (nq) {
         const hay = normalize(`${b.column} ${b.code} ${b.title} ${b.type} ${b.note}`);
@@ -192,7 +234,7 @@ export function BookCatalogSection({
           }}
         >
           <option value="">Loại: Tất cả</option>
-          {BOOK_TYPES.map((t) => (
+          {bookTypes.map((t) => (
             <option key={t} value={t}>
               {t}
             </option>
@@ -382,6 +424,17 @@ export function BooksPage({
   }, [sel, openLoansMap]);
   const deletableCount = sel.size - blockedDeleteCount;
 
+  const typeSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...state.books.map((b) => b.type.trim()).filter(Boolean),
+          ...DEFAULT_BOOK_TYPES,
+        ])
+      ).sort((a, b) => a.localeCompare(b, 'vi')),
+    [state.books]
+  );
+
   const handleExport = async () => {
     setExportBusy(true);
     const r = await exportBooksExcel();
@@ -469,6 +522,7 @@ export function BooksPage({
         <BookForm
           initial={editing === 'new' ? null : editing}
           existingBooks={state.books}
+          typeSuggestions={typeSuggestions}
           openCount={editing === 'new' ? 0 : openCount(state, editing.id)}
           onClose={() => setEditing(null)}
           onSave={async (b) => {
@@ -521,6 +575,7 @@ export function BooksPage({
       {editable && bulkEditOpen && (
         <BulkBookEditDialog
           count={sel.size}
+          typeSuggestions={typeSuggestions}
           onClose={() => setBulkEditOpen(false)}
           onSave={async (patch) => {
             const r = await bulkUpdateBooks(Array.from(sel), patch);
@@ -584,7 +639,7 @@ export function BooksPage({
           open={importOpen}
           title="Nhập danh mục sách từ Excel"
           description="Tải lên tệp .xlsx để thêm sách mới hoặc cập nhật thông tin đầu sách hiện có (khớp theo Mã sách)."
-          columnsHint="Cột*, Mã sách*, Tên sách*, Loại sách* (Giáo trình / Tham khảo / Tiểu thuyết / Khác), Số lượng*, Ghi chú"
+          columnsHint="Cột*, Mã sách*, Tên sách*, Loại sách* (tối đa 50 ký tự, VD: QLKD, Giáo trình, TIN…), Số lượng*, Ghi chú"
           onClose={() => setImportOpen(false)}
           onDownloadTemplate={() => exportBooksExcel({ template: true })}
           onImport={async (file) => {
@@ -600,10 +655,12 @@ export function BooksPage({
 
 function BulkBookEditDialog({
   count,
+  typeSuggestions,
   onClose,
   onSave,
 }: {
   count: number;
+  typeSuggestions: string[];
   onClose: () => void;
   onSave: (patch: {
     column?: string;
@@ -612,8 +669,9 @@ function BulkBookEditDialog({
     note?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
 }) {
+  const typeListId = useId();
   const [column, setColumn] = useState('');
-  const [type, setType] = useState<Book['type'] | ''>('');
+  const [type, setType] = useState('');
   const [total, setTotal] = useState('');
   const [updateNote, setUpdateNote] = useState(false);
   const [note, setNote] = useState('');
@@ -621,13 +679,17 @@ function BulkBookEditDialog({
   const [saving, setSaving] = useState(false);
 
   const hasChanges =
-    column.trim() !== '' || type !== '' || total !== '' || updateNote;
+    column.trim() !== '' || type.trim() !== '' || total !== '' || updateNote;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setErr(null);
     if (!hasChanges) {
       setErr('Vui lòng nhập hoặc chọn ít nhất một thông tin cần cập nhật.');
+      return;
+    }
+    if (type.trim().length > 50) {
+      setErr('Loại sách tối đa 50 ký tự.');
       return;
     }
     if (total !== '' && !/^\d+$/.test(total)) {
@@ -638,7 +700,7 @@ function BulkBookEditDialog({
     setSaving(true);
     const r = await onSave({
       ...(column.trim() ? { column: column.trim() } : {}),
-      ...(type ? { type } : {}),
+      ...(type.trim() ? { type: type.trim() } : {}),
       ...(total !== '' ? { total: Number(total) } : {}),
       ...(updateNote ? { note: note.trim() } : {}),
     });
@@ -668,15 +730,19 @@ function BulkBookEditDialog({
           />
         </Field>
         <div className="grid-2">
-          <Field label="Loại">
-            <select value={type} onChange={(e) => setType(e.target.value as Book['type'] | '')}>
-              <option value="">— Giữ nguyên —</option>
-              {BOOK_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
+          <Field label="Loại" hint="Chọn gợi ý hoặc nhập loại mới (≤ 50 ký tự)">
+            <input
+              list={typeListId}
+              maxLength={50}
+              placeholder="Giữ nguyên (VD: QLKD)"
+              value={type}
+              onChange={(e) => setType(e.target.value)}
+            />
+            <datalist id={typeListId}>
+              {typeSuggestions.map((t) => (
+                <option key={t} value={t} />
               ))}
-            </select>
+            </datalist>
           </Field>
           <Field label="Số lượng" hint="Sách có giao dịch mở > số mới sẽ bị bỏ qua (BR-30)">
             <input
@@ -724,20 +790,23 @@ function BulkBookEditDialog({
 function BookForm({
   initial,
   existingBooks,
+  typeSuggestions,
   openCount: open,
   onClose,
   onSave,
 }: {
   initial: Book | null;
   existingBooks: Book[];
+  typeSuggestions: string[];
   openCount: number;
   onClose: () => void;
   onSave: (b: BookInput) => Promise<{ ok: boolean; error?: string }>;
 }) {
+  const typeListId = useId();
   const [column, setColumn] = useState(initial?.column ?? '');
   const [code, setCode] = useState(initial?.code ?? '');
   const [title, setTitle] = useState(initial?.title ?? '');
-  const [type, setType] = useState<Book['type'] | ''>(initial?.type ?? '');
+  const [type, setType] = useState(initial?.type ?? '');
   const [total, setTotal] = useState(initial ? String(initial.total) : '');
   const [note, setNote] = useState(initial?.note ?? '');
   const [errs, setErrs] = useState<Record<string, string>>({});
@@ -759,7 +828,8 @@ function BookForm({
       if (dup) er.code = 'Mã sách đã tồn tại, vui lòng nhập mã khác';
     }
     if (!title.trim()) er.title = 'Vui lòng nhập tên sách';
-    if (!type) er.type = 'Vui lòng chọn loại sách';
+    if (!type.trim()) er.type = 'Vui lòng nhập loại sách';
+    else if (type.trim().length > 50) er.type = 'Loại sách tối đa 50 ký tự';
     if (!/^\d+$/.test(total)) er.total = 'Số lượng là số nguyên ≥ 0';
     else if (Number(total) < open) er.total = `Không được nhỏ hơn số giao dịch mở (${open})`;
     setErrs(er);
@@ -770,7 +840,7 @@ function BookForm({
       column: column.trim(),
       code: code.trim(),
       title: title.trim(),
-      type: type as Book['type'],
+      type: type.trim(),
       total: Number(total),
       note: note.trim(),
     });
@@ -806,15 +876,19 @@ function BookForm({
           />
         </Field>
         <div className="grid-2">
-          <Field label="Loại" required error={errs.type}>
-            <select value={type} onChange={(e) => setType(e.target.value as Book['type'])}>
-              <option value="">Chọn loại</option>
-              {BOOK_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
+          <Field label="Loại" required error={errs.type} hint="Chọn gợi ý hoặc nhập mới">
+            <input
+              list={typeListId}
+              maxLength={50}
+              placeholder="VD: QLKD, Giáo trình…"
+              value={type}
+              onChange={(e) => setType(e.target.value)}
+            />
+            <datalist id={typeListId}>
+              {typeSuggestions.map((t) => (
+                <option key={t} value={t} />
               ))}
-            </select>
+            </datalist>
           </Field>
           <Field label="Số lượng" required error={errs.total}>
             <input

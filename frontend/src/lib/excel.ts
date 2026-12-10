@@ -110,14 +110,19 @@ function headerRow(titles: string[]): Row {
   }));
 }
 
-function parseBookType(raw: string): { type?: Book['type']; error?: string } {
-  const key = normalizeHeader(raw);
-  if (!key) return { error: 'Thiếu loại sách' };
-  if (key === 'giao trinh' || key === 'textbook') return { type: 'Giáo trình' };
-  if (key === 'tham khao' || key === 'reference') return { type: 'Tham khảo' };
-  if (key === 'tieu thuyet' || key === 'novel') return { type: 'Tiểu thuyết' };
-  if (key === 'khac' || key === 'other') return { type: 'Khác' };
-  return { error: `Loại sách không hợp lệ: "${raw}"` };
+const LEGACY_BOOK_TYPE_TO_VI: Record<string, string> = {
+  TEXTBOOK: 'Giáo trình',
+  REFERENCE: 'Tham khảo',
+  NOVEL: 'Tiểu thuyết',
+  OTHER: 'Khác',
+};
+
+export function parseBookType(raw: string): { type?: Book['type']; error?: string } {
+  const clean = raw.trim();
+  if (!clean) return { error: 'Thiếu loại sách' };
+  if (clean.length > 50) return { error: 'Loại sách tối đa 50 ký tự (BR-46)' };
+  const mapped = LEGACY_BOOK_TYPE_TO_VI[clean.toUpperCase()];
+  return { type: mapped ?? clean };
 }
 
 function parseBorrowerRole(raw: string): { role?: BorrowerRole; error?: string } {

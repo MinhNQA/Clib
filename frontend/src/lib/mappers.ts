@@ -31,7 +31,7 @@ export interface BackendBookDto {
   code?: string;
   column?: string;
   title: string;
-  type: 'TEXTBOOK' | 'REFERENCE' | 'NOVEL' | 'OTHER';
+  type: string;
   location?: string;
   totalCopies: number;
   availableCopies?: number;
@@ -89,18 +89,11 @@ const ACCOUNT_STATUS_MAP: Record<BackendUserDto['status'], AccountStatus> = {
   REJECTED: 'Bị từ chối',
 };
 
-const BOOK_TYPE_TO_VI: Record<BackendBookDto['type'], Book['type']> = {
+const LEGACY_BOOK_TYPE_TO_VI: Record<string, string> = {
   TEXTBOOK: 'Giáo trình',
   REFERENCE: 'Tham khảo',
   NOVEL: 'Tiểu thuyết',
   OTHER: 'Khác',
-};
-
-export const BOOK_TYPE_TO_API: Record<Book['type'], BackendBookDto['type']> = {
-  'Giáo trình': 'TEXTBOOK',
-  'Tham khảo': 'REFERENCE',
-  'Tiểu thuyết': 'NOVEL',
-  'Khác': 'OTHER',
 };
 
 const LOAN_STATUS_MAP: Record<BackendLoanDto['status'], LoanStatus> = {
@@ -138,7 +131,7 @@ export function mapBook(b: BackendBookDto): Book {
     code: b.code || b._id.slice(-6).toUpperCase(),
     column: b.column || b.location || '',
     title: b.title,
-    type: BOOK_TYPE_TO_VI[b.type],
+    type: LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type,
     total: b.totalCopies,
     note: b.note ?? '',
     availableCopies: b.availableCopies,

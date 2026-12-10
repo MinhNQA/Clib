@@ -13,7 +13,7 @@ import {
   type ImportSummary,
 } from '../../shared/excel.js';
 
-const BOOK_TYPE_TO_VI: Record<BookType, string> = {
+const LEGACY_BOOK_TYPE_TO_VI: Record<string, string> = {
   TEXTBOOK: 'Giáo trình',
   REFERENCE: 'Tham khảo',
   NOVEL: 'Tiểu thuyết',
@@ -21,13 +21,11 @@ const BOOK_TYPE_TO_VI: Record<BookType, string> = {
 };
 
 function parseBookType(raw: string): { type?: BookType; error?: string } {
-  const key = normalizeHeader(raw);
-  if (!key) return { error: 'Thiếu loại sách' };
-  if (key === 'giao trinh' || key === 'textbook') return { type: 'TEXTBOOK' };
-  if (key === 'tham khao' || key === 'reference') return { type: 'REFERENCE' };
-  if (key === 'tieu thuyet' || key === 'novel') return { type: 'NOVEL' };
-  if (key === 'khac' || key === 'other') return { type: 'OTHER' };
-  return { error: `Loại sách không hợp lệ: "${raw}"` };
+  const clean = raw.trim();
+  if (!clean) return { error: 'Thiếu loại sách' };
+  if (clean.length > 50) return { error: 'Loại sách tối đa 50 ký tự (BR-46)' };
+  const mapped = LEGACY_BOOK_TYPE_TO_VI[clean.toUpperCase()];
+  return { type: mapped ?? clean };
 }
 
 function escapeRegex(input: string): string {
@@ -106,6 +104,7 @@ export const catalogService = {
         code,
         column: col,
         location: col,
+        type: LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type,
         note: b.note ?? '',
         availableCopies: Math.max(0, b.totalCopies - openLoans),
       };
@@ -141,7 +140,7 @@ export const catalogService = {
       column: col,
       location: col,
       title: input.title.trim(),
-      type: input.type,
+      type: input.type.trim(),
       totalCopies: input.totalCopies,
       note: (input.note ?? '').trim(),
       active: true,
@@ -215,7 +214,7 @@ export const catalogService = {
       setFields.location = col;
     }
     if (updates.title !== undefined) setFields.title = updates.title.trim();
-    if (updates.type !== undefined) setFields.type = updates.type;
+    if (updates.type !== undefined) setFields.type = updates.type.trim();
     if (updates.totalCopies !== undefined) setFields.totalCopies = updates.totalCopies;
     if (updates.note !== undefined) setFields.note = updates.note.trim();
     if (updates.active !== undefined) setFields.active = updates.active;
@@ -311,7 +310,7 @@ export const catalogService = {
         column: col,
         code,
         title: b.title,
-        type: BOOK_TYPE_TO_VI[b.type as BookType] ?? b.type,
+        type: LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type,
         totalCopies: b.totalCopies,
         availableCopies: Math.max(0, b.totalCopies - openLoans),
         note: b.note ?? '',
@@ -608,7 +607,7 @@ export const catalogService = {
       setFields.column = col;
       setFields.location = col;
     }
-    if (updates.type !== undefined) setFields.type = updates.type;
+    if (updates.type !== undefined) setFields.type = updates.type.trim();
     if (updates.totalCopies !== undefined) setFields.totalCopies = updates.totalCopies;
     if (updates.note !== undefined) setFields.note = updates.note.trim();
 

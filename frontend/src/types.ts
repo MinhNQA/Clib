@@ -38,7 +38,7 @@ export interface Book {
   code: string;
   column: string;
   title: string;
-  type: 'Giáo trình' | 'Tham khảo' | 'Tiểu thuyết' | 'Khác';
+  type: string;
   total: number;
   note: string;
   availableCopies?: number;

@@ -1,6 +1,6 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
-export type BookType = 'TEXTBOOK' | 'REFERENCE' | 'NOVEL' | 'OTHER';
+export type BookType = string;
 
 export interface IBook extends Document {
   legacyId?: string;
@@ -24,8 +24,9 @@ const bookSchema = new Schema<IBook>(
     title: { type: String, required: true, trim: true, index: true },
     type: {
       type: String,
-      enum: ['TEXTBOOK', 'REFERENCE', 'NOVEL', 'OTHER'],
       required: true,
+      trim: true,
+      maxlength: 50,
       index: true,
     },
     location: { type: String, trim: true, default: '' },

@@ -28,7 +28,6 @@ import {
   SEED_USERS,
 } from '../data/seed';
 import {
-  BOOK_TYPE_TO_API,
   mapAudit,
   mapBook,
   mapLoan,
@@ -1366,7 +1365,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           code: b.code.trim(),
           column: b.column.trim(),
           title: b.title.trim(),
-          type: b.type,
+          type: b.type.trim(),
           total: b.total,
           note: b.note.trim(),
         };
@@ -1378,7 +1377,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           code: b.code.trim(),
           column: b.column.trim(),
           title: b.title.trim(),
-          type: BOOK_TYPE_TO_API[b.type],
+          type: b.type.trim(),
           totalCopies: b.total,
           note: b.note.trim(),
         });
@@ -1404,7 +1403,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   code: b.code.trim(),
                   column: b.column.trim(),
                   title: b.title.trim(),
-                  type: b.type,
+                  type: b.type.trim(),
                   total: b.total,
                   note: b.note.trim(),
                 }
@@ -1418,7 +1417,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           code: b.code.trim(),
           column: b.column.trim(),
           title: b.title.trim(),
-          type: BOOK_TYPE_TO_API[b.type],
+          type: b.type.trim(),
           totalCopies: b.total,
           note: b.note.trim(),
         });
@@ -1464,7 +1463,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return {
             ...b,
             ...(patch.column !== undefined ? { column: patch.column.trim() } : {}),
-            ...(patch.type !== undefined ? { type: patch.type } : {}),
+            ...(patch.type !== undefined ? { type: patch.type.trim() } : {}),
             ...(patch.total !== undefined ? { total: patch.total } : {}),
             ...(patch.note !== undefined ? { note: patch.note.trim() } : {}),
           };
@@ -1500,7 +1499,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }>('/staff/books/bulk-update', {
           bookIds: uniqueIds,
           ...(patch.column !== undefined ? { column: patch.column.trim() } : {}),
-          ...(patch.type !== undefined ? { type: BOOK_TYPE_TO_API[patch.type] } : {}),
+          ...(patch.type !== undefined ? { type: patch.type.trim() } : {}),
           ...(patch.total !== undefined ? { totalCopies: patch.total } : {}),
           ...(patch.note !== undefined ? { note: patch.note.trim() } : {}),
         });
