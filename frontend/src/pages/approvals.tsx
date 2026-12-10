@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useStore, isOverdue, lateDays, userOpenLoans } from '../store/store';
-import type { Loan, User } from '../types';
+import { useStore, available, isOverdue, lateDays, userHasOverdue, userOpenLoans } from '../store/store';
+import type { Book, Loan, User } from '../types';
 import { BORROWER_ROLES, OPEN_LOAN_STATUSES, ROLE_LABEL } from '../types';
 import { Badge, Button, Dialog, Empty, PAGE_SIZE, PageHeader, Pager, ReasonInput, Tabs } from '../components/ui';
 import { ExcelImportDialog } from '../components/ExcelImportDialog';
@@ -9,15 +9,18 @@ import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
 import { normalize } from '../lib/text';
 import { validateReason } from '../lib/validation';
+import { borrowBlockReason, loanStatusBadge } from './borrower';
 
-type TabKey = 'borrow' | 'return' | 'overdue' | 'history';
+type TabKey = 'borrow' | 'borrowing' | 'return' | 'overdue' | 'history';
+const VALID_TABS: TabKey[] = ['borrow', 'borrowing', 'return', 'overdue', 'history'];
 
 // ---------- Phê duyệt mượn trả (SCR-22 / SCR-22a) — Thủ thư ----------
 export function ApprovalsPage() {
   const { state, approveLoan, rejectLoan, approveReturn, rejectReturn } = useStore();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
-  const tab = (params.get('tab') as TabKey) || 'borrow';
+  const rawTab = params.get('tab') as TabKey | null;
+  const tab: TabKey = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'borrow';
   const setTab = (t: TabKey) => { setParams(t === 'borrow' ? {} : { tab: t }); setPage(1); setSel(new Set()); };
 
   const [q, setQ] = useState('');
@@ -51,6 +54,7 @@ export function ApprovalsPage() {
 
   const rows = useMemo(() => {
     if (tab === 'borrow') return base.filter((l) => l.status === 'Chờ duyệt mượn').sort((a, b) => (a.requestedAt > b.requestedAt ? 1 : -1));
+    if (tab === 'borrowing') return base.filter((l) => l.status === 'Đang mượn').sort((a, b) => ((b.borrowDate ?? b.requestedAt) > (a.borrowDate ?? a.requestedAt) ? 1 : -1));
     if (tab === 'return') return base.filter((l) => l.status === 'Chờ duyệt trả').sort((a, b) => (a.returnRequestedAt! > b.returnRequestedAt! ? 1 : -1));
     if (tab === 'overdue') return base.filter((l) => isOverdue(state, l)).sort((a, b) => lateDays(state, b) - lateDays(state, a));
     return base.filter((l) => !OPEN_LOAN_STATUSES.includes(l.status) || l.status === 'Đã trả' || l.status === 'Từ chối mượn' || l.status === 'Đã hủy').sort((a, b) => (a.requestedAt < b.requestedAt ? 1 : -1));
@@ -58,6 +62,7 @@ export function ApprovalsPage() {
 
   const counts = {
     borrow: state.loans.filter((l) => l.status === 'Chờ duyệt mượn').length,
+    borrowing: state.loans.filter((l) => l.status === 'Đang mượn').length,
     return: state.loans.filter((l) => l.status === 'Chờ duyệt trả').length,
     overdue: state.loans.filter((l) => isOverdue(state, l)).length,
   };
@@ -110,6 +115,7 @@ export function ApprovalsPage() {
         onChange={setTab}
         items={[
           { key: 'borrow', label: 'Chờ duyệt mượn', count: counts.borrow },
+          { key: 'borrowing', label: 'Đang mượn', count: counts.borrowing },
           { key: 'return', label: 'Chờ duyệt trả', count: counts.return },
           { key: 'overdue', label: 'Quá hạn', count: counts.overdue },
           { key: 'history', label: 'Lịch sử' },
@@ -165,6 +171,8 @@ export function ApprovalsPage() {
                             <Button className="btn-sm" onClick={() => approve(l)}>✓ Xác nhận</Button>{' '}
                             <Button variant="outline" className="btn-sm" onClick={() => { setOpen(l); setMode('reject'); setReason(''); }}>✕ Từ chối</Button>
                           </>
+                        ) : tab === 'borrowing' ? (
+                          loanStatusBadge(state, l)
                         ) : tab === 'overdue' ? (
                           <span className="muted">Liên hệ người mượn</span>
                         ) : (
@@ -237,7 +245,13 @@ export function ApprovalsPage() {
 }
 
 // ---------- Thành viên (SCR-23 chỉ xem / SCR-31 Phó hiệu trưởng duyệt) ----------
-export function MembersPage({ canApprove }: { canApprove: boolean }) {
+export function MembersPage({
+  canApprove,
+  canBorrowForMember = false,
+}: {
+  canApprove: boolean;
+  canBorrowForMember?: boolean;
+}) {
   const {
     state,
     approveAccount,
@@ -245,6 +259,7 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
     bulkRejectAccounts,
     exportAccountsExcel,
     importAccountsExcel,
+    createLoanForBorrower,
   } = useStore();
   const toast = useToast();
   const [tab, setTab] = useState<'Chờ duyệt' | 'Đã duyệt' | 'Bị từ chối' | 'all'>(canApprove ? 'Chờ duyệt' : 'all');
@@ -263,6 +278,9 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  const [borrowTarget, setBorrowTarget] = useState<User | null>(null);
+  const [bookQuery, setBookQuery] = useState('');
+  const [borrowBusyId, setBorrowBusyId] = useState<string | null>(null);
 
   const members = state.users.filter((u) => u.role !== 'AD' && u.role !== 'PHT' && u.role !== 'TT');
   const rows = members.filter((u) => {
@@ -333,6 +351,27 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
   const selectedNames = members
     .filter((u) => sel.has(u.id))
     .map((u) => u.name);
+
+  const filteredBooks = useMemo(() => {
+    const nq = normalize(bookQuery);
+    if (!nq) return state.books;
+    return state.books.filter((b) =>
+      normalize(`${b.code} ${b.title} ${b.column}`).includes(nq)
+    );
+  }, [state.books, bookQuery]);
+
+  const handleBorrowForMember = async (book: Book) => {
+    if (!borrowTarget) return;
+    setBorrowBusyId(book.id);
+    const r = await createLoanForBorrower(borrowTarget.id, book.id);
+    setBorrowBusyId(null);
+    if (r.ok) {
+      toast(`Đã tạo phiếu mượn "${book.title}" cho ${borrowTarget.name}`, 'ok');
+      setBorrowTarget(null);
+    } else {
+      toast(r.error ?? 'Không thể tạo phiếu mượn', 'error');
+    }
+  };
 
   return (
     <>
@@ -436,7 +475,38 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
                     <td><Badge>{u.status}</Badge></td>
                     <td>{fmtDate(u.createdAt.slice(0, 10))}</td>
                     {!canApprove && <td className="num">{borrowCount(u)}</td>}
-                    <td className="actions"><Button variant="outline" className="btn-sm">👁 Xem hồ sơ</Button></td>
+                    <td className="actions" onClick={(e) => e.stopPropagation()}>
+                      {canBorrowForMember && (
+                        <>
+                          <Button
+                            className="btn-sm"
+                            disabled={u.status !== 'Đã duyệt'}
+                            title={
+                              u.status !== 'Đã duyệt'
+                                ? 'Chỉ tài khoản đã duyệt mới được mượn sách'
+                                : undefined
+                            }
+                            onClick={() => {
+                              setBorrowTarget(u);
+                              setBookQuery('');
+                            }}
+                          >
+                            📖 Mượn sách
+                          </Button>{' '}
+                        </>
+                      )}
+                      <Button
+                        variant="outline"
+                        className="btn-sm"
+                        onClick={() => {
+                          setPick(u);
+                          setMode('view');
+                          setReason('');
+                        }}
+                      >
+                        👁 Xem hồ sơ
+                      </Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -463,7 +533,21 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
             </>
           )
         ) : (
-          <Button variant="outline" onClick={() => setPick(null)}>Đóng</Button>
+          <>
+            {!canApprove && canBorrowForMember && pick?.status === 'Đã duyệt' && (
+              <Button
+                onClick={() => {
+                  const target = pick;
+                  setPick(null);
+                  setBorrowTarget(target);
+                  setBookQuery('');
+                }}
+              >
+                📖 Mượn sách
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => setPick(null)}>Đóng</Button>
+          </>
         )}
       >
         {pick && (
@@ -553,6 +637,105 @@ export function MembersPage({ canApprove }: { canApprove: boolean }) {
         onDownloadTemplate={() => exportAccountsExcel({ template: true })}
         onImport={(file) => importAccountsExcel(file)}
       />
+
+      <Dialog
+        open={!!borrowTarget}
+        title="Mượn sách cho thành viên"
+        onClose={() => {
+          if (!borrowBusyId) setBorrowTarget(null);
+        }}
+        footer={
+          <Button
+            variant="outline"
+            disabled={borrowBusyId !== null}
+            onClick={() => setBorrowTarget(null)}
+          >
+            Đóng
+          </Button>
+        }
+      >
+        {borrowTarget && (
+          <>
+            <div className="stack" style={{ gap: 6 }}>
+              <div>
+                <strong>{borrowTarget.name}</strong> ·{' '}
+                <Badge>{ROLE_LABEL[borrowTarget.role]}</Badge> ·{' '}
+                <span className="muted">
+                  {borrowTarget.role === 'HSSV' ? borrowTarget.className : borrowTarget.dept}
+                </span>
+              </div>
+              <div className="muted">
+                Đang giữ: <strong>{userOpenLoans(state, borrowTarget.id).length}/2</strong> quyển
+              </div>
+            </div>
+
+            {userHasOverdue(state, borrowTarget.id) ? (
+              <div className="error-banner">
+                Thành viên đang có sách quá hạn — cần trả trước khi mượn thêm.
+              </div>
+            ) : userOpenLoans(state, borrowTarget.id).length >= 2 ? (
+              <div className="error-banner">
+                Thành viên đã đạt giới hạn tối đa 2 quyển đang mượn.
+              </div>
+            ) : null}
+
+            <input
+              className="search"
+              placeholder="Tìm theo mã, tên sách, cột…"
+              value={bookQuery}
+              onChange={(e) => setBookQuery(e.target.value)}
+            />
+
+            <div style={{ maxHeight: 320, overflow: 'auto' }}>
+              {filteredBooks.length === 0 ? (
+                <Empty title="Không tìm thấy sách phù hợp" />
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Mã</th>
+                        <th>Tên sách</th>
+                        <th>Cột</th>
+                        <th className="num">Còn</th>
+                        <th>Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredBooks.map((b) => {
+                        const av = available(state, b.id);
+                        const block = borrowBlockReason(state, borrowTarget, b);
+                        return (
+                          <tr key={b.id}>
+                            <td>
+                              <span className="book-code">{b.code}</span>
+                            </td>
+                            <td>{b.title}</td>
+                            <td>{b.column || '—'}</td>
+                            <td className="num">
+                              <Badge>{av > 0 ? `${av}/${b.total}` : `0/${b.total}`}</Badge>
+                            </td>
+                            <td className="actions">
+                              <Button
+                                className="btn-sm"
+                                disabled={!!block || borrowBusyId !== null}
+                                title={block ?? undefined}
+                                onClick={() => handleBorrowForMember(b)}
+                              >
+                                {borrowBusyId === b.id ? 'Đang xử lý…' : 'Mượn'}
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </Dialog>
     </>
   );
 }

@@ -18,7 +18,7 @@ import type {
   User,
 } from '../types';
 import { OPEN_LOAN_STATUSES } from '../types';
-import { diffDays, todayISO } from '../lib/date';
+import { addDays, diffDays, nextWorkday, todayISO } from '../lib/date';
 import { api, ApiError, APP_MODE } from '../lib/api';
 import {
   SEED_BOOKS,
@@ -176,6 +176,7 @@ interface Ctx {
   changePassword: (oldPw: string, newPw: string) => Promise<Result>;
   adminSetPassword: (userId: string, newPw: string) => Promise<Result>;
   createLoanRequest: (bookId: string) => Promise<Result>;
+  createLoanForBorrower: (borrowerId: string, bookId: string) => Promise<Result>;
   cancelLoanRequest: (loanId: string) => Promise<Result>;
   approveLoan: (loanId: string) => Promise<Result>;
   rejectLoan: (loanId: string, reason: string) => Promise<Result>;
@@ -895,6 +896,83 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return runMutation(async () => {
         await api.post('/loans', { bookId });
+      });
+    },
+
+    createLoanForBorrower: async (borrowerId, bookId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === borrowerId);
+        if (!target || !canBorrow(target)) {
+          return {
+            ok: false,
+            error: 'Chỉ tài khoản đã duyệt và không bị khóa mới được mượn sách.',
+          };
+        }
+        const book = state.books.find((b) => b.id === bookId);
+        if (!book) return { ok: false, error: 'Không tìm thấy sách.' };
+        if (userHasOverdue(state, borrowerId)) {
+          return {
+            ok: false,
+            error: 'Thành viên đang có sách quá hạn, không thể mượn thêm.',
+          };
+        }
+        const openLoans = userOpenLoans(state, borrowerId);
+        if (openLoans.length >= 2) {
+          return {
+            ok: false,
+            error: 'Thành viên đã đạt giới hạn tối đa 2 phiếu mượn đang mở.',
+          };
+        }
+        if (openLoans.some((l) => l.bookId === bookId)) {
+          return {
+            ok: false,
+            error: 'Thành viên đang mượn hoặc có yêu cầu cho tựa sách này.',
+          };
+        }
+        if (available(state, bookId) < 1) {
+          return { ok: false, error: 'Sách này hiện đã hết bản có sẵn.' };
+        }
+        const nowIso = `${state.today}T09:00:00`;
+        const newLoan: Loan = {
+          id: `G${Date.now()}`,
+          userId: borrowerId,
+          bookId: book.id,
+          bookTitle: book.title,
+          bookLocation: book.column,
+          requestedAt: nowIso,
+          borrowDate: state.today,
+          dueDate: nextWorkday(addDays(state.today, 7)),
+          returnRequestedAt: null,
+          returnedAt: null,
+          status: 'Đang mượn',
+          approvedBy: meUser?.id,
+        };
+        const notif: Notification = {
+          id: `N${Date.now()}`,
+          userId: borrowerId,
+          text: `Thủ thư đã tạo phiếu mượn sách "${book.title}" cho bạn.`,
+          createdAt: nowIso,
+          read: false,
+          target: 'loans',
+        };
+        const log: LogEntry = {
+          id: `L${Date.now()}`,
+          time: nowIso,
+          actor: meUser?.name ?? 'Thủ thư',
+          actorRole: meUser?.role ?? 'TT',
+          action: 'Tạo phiếu mượn cho thành viên',
+          target: `${target.name} — ${book.title}`,
+        };
+        setState((prev) => ({
+          ...prev,
+          loans: [newLoan, ...prev.loans],
+          notifications: [notif, ...prev.notifications],
+          logs: [log, ...prev.logs],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.post('/staff/loans', { borrowerId, bookId });
       });
     },
 

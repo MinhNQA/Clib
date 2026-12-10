@@ -76,6 +76,23 @@ export const loansController = {
     }
   },
 
+  async createForBorrower(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const loan = await loansService.createForBorrower(
+        req.user!.userId,
+        req.body.borrowerId,
+        req.body.bookId
+      );
+      res.status(201).json({ data: loan });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async approveBorrow(
     req: Request,
     res: Response,

@@ -15,6 +15,13 @@ const createLoanSchema = z.object({
   }),
 });
 
+const staffCreateLoanSchema = z.object({
+  body: z.object({
+    borrowerId: z.string().min(1),
+    bookId: z.string().min(1),
+  }),
+});
+
 const reasonSchema = z.object({
   body: z.object({
     reason: z.string().min(1),
@@ -52,6 +59,13 @@ loansRouter.get(
   authenticate,
   authorize('TT'),
   loansController.listStaff
+);
+loansRouter.post(
+  '/staff/loans',
+  authenticate,
+  authorize('TT'),
+  validate(staffCreateLoanSchema),
+  loansController.createForBorrower
 );
 loansRouter.post(
   '/staff/loans/:id/approve',

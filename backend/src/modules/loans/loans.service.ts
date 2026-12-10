@@ -17,6 +17,82 @@ function computeDueDate(from: Date): Date {
   return due;
 }
 
+async function validateAndCreateLoan(
+  borrowerId: string,
+  book: { _id: any; title: string; column?: string; location?: string; totalCopies: number },
+  buildLoanFields: (now: Date) => Record<string, unknown>
+) {
+  const session = await mongoose.startSession();
+  try {
+    let createdLoan: any;
+    await session.withTransaction(async () => {
+      const openLoans = await LoanModel.find({
+        borrowerId,
+        status: { $in: OPEN_LOAN_STATUSES },
+      }).session(session);
+
+      if (openLoans.length >= 2) {
+        throw Errors.conflict(
+          'LOAN_LIMIT_REACHED',
+          'Maximum of two open loans per borrower'
+        );
+      }
+
+      const now = new Date();
+      const hasOverdue = openLoans.some(
+        (l) => l.status === 'BORROWED' && l.dueAt && l.dueAt < now
+      );
+      if (hasOverdue) {
+        throw Errors.conflict(
+          'OVERDUE_LOAN_BLOCKS_BORROWING',
+          'Overdue active loans block new borrowing requests'
+        );
+      }
+
+      const duplicate = openLoans.some(
+        (l) => String(l.bookId) === String(book._id)
+      );
+      if (duplicate) {
+        throw Errors.conflict(
+          'DUPLICATE_OPEN_LOAN',
+          'Borrower already has an open loan for this title'
+        );
+      }
+
+      const bookOpenCount = await LoanModel.countDocuments({
+        bookId: book._id,
+        status: { $in: OPEN_LOAN_STATUSES },
+      }).session(session);
+
+      if (bookOpenCount >= book.totalCopies) {
+        throw Errors.conflict(
+          'NO_COPIES_AVAILABLE',
+          'No available copies for this book'
+        );
+      }
+
+      const [loan] = await LoanModel.create(
+        [
+          {
+            borrowerId,
+            bookId: book._id,
+            bookTitleSnapshot: book.title,
+            bookLocationSnapshot: book.column || book.location || '',
+            requestedAt: now,
+            version: 0,
+            ...buildLoanFields(now),
+          },
+        ],
+        { session }
+      );
+      createdLoan = loan;
+    });
+    return createdLoan;
+  } finally {
+    await session.endSession();
+  }
+}
+
 export const loansService = {
   async createRequest(borrowerId: string, bookId: string) {
     const user = await UserModel.findById(borrowerId);
@@ -31,84 +107,61 @@ export const loansService = {
     const book = await BookModel.findOne({ _id: bookId, active: true });
     if (!book) throw Errors.notFound('Book');
 
-    const session = await mongoose.startSession();
-    try {
-      let createdLoan: any;
-      await session.withTransaction(async () => {
-        const openLoans = await LoanModel.find({
-          borrowerId,
-          status: { $in: OPEN_LOAN_STATUSES },
-        }).session(session);
+    const createdLoan = await validateAndCreateLoan(borrowerId, book, () => ({
+      status: 'PENDING_BORROW',
+    }));
 
-        if (openLoans.length >= 2) {
-          throw Errors.conflict(
-            'LOAN_LIMIT_REACHED',
-            'Maximum of two open loans per borrower'
-          );
-        }
+    await auditService.log({
+      actorId: borrowerId,
+      actorRole: user.role,
+      action: 'LOAN_REQUESTED',
+      targetType: 'Loan',
+      targetId: String(createdLoan._id),
+    });
 
-        const now = new Date();
-        const hasOverdue = openLoans.some(
-          (l) => l.status === 'BORROWED' && l.dueAt && l.dueAt < now
-        );
-        if (hasOverdue) {
-          throw Errors.conflict(
-            'OVERDUE_LOAN_BLOCKS_BORROWING',
-            'Overdue active loans block new borrowing requests'
-          );
-        }
+    return createdLoan;
+  },
 
-        const duplicate = openLoans.some(
-          (l) => String(l.bookId) === String(book._id)
-        );
-        if (duplicate) {
-          throw Errors.conflict(
-            'DUPLICATE_OPEN_LOAN',
-            'You already have an open loan for this title'
-          );
-        }
-
-        const bookOpenCount = await LoanModel.countDocuments({
-          bookId: book._id,
-          status: { $in: OPEN_LOAN_STATUSES },
-        }).session(session);
-
-        if (bookOpenCount >= book.totalCopies) {
-          throw Errors.conflict(
-            'NO_COPIES_AVAILABLE',
-            'No available copies for this book'
-          );
-        }
-
-        const [loan] = await LoanModel.create(
-          [
-            {
-              borrowerId,
-              bookId: book._id,
-              bookTitleSnapshot: book.title,
-              bookLocationSnapshot: book.column || book.location || '',
-              status: 'PENDING_BORROW',
-              requestedAt: now,
-              version: 0,
-            },
-          ],
-          { session }
-        );
-        createdLoan = loan;
-      });
-
-      await auditService.log({
-        actorId: borrowerId,
-        actorRole: user.role,
-        action: 'LOAN_REQUESTED',
-        targetType: 'Loan',
-        targetId: String(createdLoan._id),
-      });
-
-      return createdLoan;
-    } finally {
-      await session.endSession();
+  async createForBorrower(staffId: string, borrowerId: string, bookId: string) {
+    const user = await UserModel.findById(borrowerId);
+    if (!user) throw Errors.notFound('User');
+    if (
+      !['HSSV', 'CB', 'NV', 'GV'].includes(user.role) ||
+      user.status !== 'APPROVED' ||
+      user.isLocked
+    ) {
+      throw Errors.conflict(
+        'BORROWER_INELIGIBLE',
+        'Only approved and unlocked borrowers can borrow books'
+      );
     }
+
+    const book = await BookModel.findOne({ _id: bookId, active: true });
+    if (!book) throw Errors.notFound('Book');
+
+    const createdLoan = await validateAndCreateLoan(borrowerId, book, (now) => ({
+      status: 'BORROWED',
+      borrowedAt: now,
+      dueAt: computeDueDate(now),
+      approvedBy: staffId,
+    }));
+
+    await auditService.log({
+      actorId: staffId,
+      actorRole: 'TT',
+      action: 'LOAN_CREATED_BY_STAFF',
+      targetType: 'Loan',
+      targetId: String(createdLoan._id),
+    });
+
+    await notificationService.notify(
+      String(user._id),
+      'LOAN_APPROVED',
+      `Thủ thư đã tạo phiếu mượn sách "${book.title}" cho bạn.`,
+      'loans'
+    );
+
+    return createdLoan;
   },
 
   async listForBorrower(borrowerId: string, limit = 50, cursor?: string) {

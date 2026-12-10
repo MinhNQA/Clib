@@ -35,7 +35,7 @@ export default function App() {
           <Route path="/thu-vien" element={<RequireRole roles={BORROW}><LibraryPage /></RequireRole>} />
           <Route path="/muon-tra" element={<RequireRole roles={BORROW}><BorrowReturnPage /></RequireRole>} />
           <Route path="/lich-su" element={<RequireRole roles={BORROW}><HistoryPage /></RequireRole>} />
-          <Route path="/quan-ly-sach" element={<RequireRole roles={['TT']}><BooksPage editable /></RequireRole>} />
+          <Route path="/quan-ly-sach" element={<RequireRole roles={['TT']}><BooksPage editable canExcel /></RequireRole>} />
           <Route path="/phe-duyet" element={<RequireRole roles={['TT']}><ApprovalsPage /></RequireRole>} />
           <Route path="/thanh-vien" element={<RequireRole roles={['TT', 'PHT']}><MembersPageRoute /></RequireRole>} />
           <Route path="/sach-xem" element={<RequireRole roles={['PHT', 'AD']}><BooksViewRoute /></RequireRole>} />
@@ -51,7 +51,7 @@ export default function App() {
 
 function MembersPageRoute() {
   const { me } = useStore();
-  return <MembersPage canApprove={me?.role === 'PHT'} />;
+  return <MembersPage canApprove={me?.role === 'PHT'} canBorrowForMember={me?.role === 'TT'} />;
 }
 
 function BooksViewRoute() {
