@@ -236,8 +236,13 @@ function buildOpenCountMap(loans: Loan[]): Map<string, number> {
 }
 
 function normalizeSavedUser(raw: User): User {
-  if (raw.username && raw.username.trim()) return raw;
   const seed = SEED_USERS.find((s) => s.id === raw.id);
+  if (raw.username && raw.username.trim()) {
+    if (seed && raw.id === 'PH' && raw.username.trim().toLowerCase() === 'pht') {
+      return { ...raw, username: seed.username };
+    }
+    return raw;
+  }
   return {
     ...raw,
     username: seed?.username ?? raw.id.toLowerCase(),

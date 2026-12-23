@@ -58,8 +58,8 @@ async function runSeed() {
       {
         legacyId: 'u-pht',
         name: 'Phó hiệu trưởng',
-        username: 'pht',
-        usernameLower: 'pht',
+        username: 'pht01',
+        usernameLower: 'pht01',
         phone: '0900000002',
         cccdHash: hashCccd('000000000002'),
         passwordHash: demoPasswordHash,
