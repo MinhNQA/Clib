@@ -1431,6 +1431,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         busyRef.current = false;
       }
     },
+
+    exportAccountsExcel: async (options) => {
       try {
         if (APP_MODE === 'demo') {
           await exportAccountsExcelDemo(
