@@ -2,6 +2,7 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate.js';
+import { authorize } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/validate.js';
 import { authController } from './auth.controller.js';
 
@@ -20,15 +21,23 @@ const loginLimiter = rateLimit({
   },
 });
 
-const avatarRefSchema = z
+const strongPasswordSchema = z
+  .string()
+  .min(8, 'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)')
+  .refine(
+    (v) => /[A-Za-z]/.test(v) && /\d/.test(v),
+    'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)'
+  );
+
+const requiredAvatarRefSchema = z
   .string()
   .max(7_500_000, 'Image payload is too large')
   .refine(
     (v) => /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(v),
     'Avatar must be a valid JPG or PNG data URL'
-  )
-  .nullable()
-  .optional();
+  );
+
+const avatarRefSchema = requiredAvatarRefSchema.nullable().optional();
 
 const usernameSchema = z
   .string()
@@ -40,11 +49,11 @@ const usernameSchema = z
 
 const registerSchema = z.object({
   body: z.object({
-    name: z.string().min(2),
+    name: z.string().trim().min(2).max(100),
     username: usernameSchema,
-    phone: z.string().min(8),
-    cccd: z.string().min(9),
-    password: z.string().min(6),
+    phone: z.string().trim().min(8),
+    cccd: z.string().trim().min(9),
+    password: strongPasswordSchema,
     role: z.enum(['HSSV', 'CB', 'NV', 'GV']),
     className: z.string().optional(),
     birthYear: z.number().int().optional(),
@@ -62,9 +71,9 @@ const loginSchema = z.object({
 
 const profileSchema = z.object({
   body: z.object({
-    name: z.string().min(2).optional(),
-    phone: z.string().min(8).optional(),
-    cccd: z.string().min(9).optional(),
+    name: z.string().trim().min(2).max(100).optional(),
+    phone: z.string().trim().min(8).optional(),
+    cccd: z.string().trim().min(9).optional(),
     className: z.string().optional(),
     department: z.string().optional(),
     birthYear: z.number().int().optional(),
@@ -73,16 +82,16 @@ const profileSchema = z.object({
   }),
 });
 
+const avatarRequestSchema = z.object({
+  body: z.object({
+    avatarRef: requiredAvatarRefSchema,
+  }),
+});
+
 const passwordSchema = z.object({
   body: z.object({
     currentPassword: z.string().min(1),
-    newPassword: z
-      .string()
-      .min(8, 'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)')
-      .refine(
-        (v) => /[A-Za-z]/.test(v) && /\d/.test(v),
-        'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)'
-      ),
+    newPassword: strongPasswordSchema,
   }),
 });
 
@@ -91,4 +100,11 @@ authRouter.post('/auth/login', loginLimiter, validate(loginSchema), authControll
 authRouter.post('/auth/logout', authenticate, authController.logout);
 authRouter.get('/auth/me', authenticate, authController.me);
 authRouter.patch('/me/profile', authenticate, validate(profileSchema), authController.updateProfile);
+authRouter.post(
+  '/me/avatar-request',
+  authenticate,
+  authorize('HSSV', 'CB', 'NV', 'GV'),
+  validate(avatarRequestSchema),
+  authController.requestAvatarChange
+);
 authRouter.patch('/me/password', authenticate, validate(passwordSchema), authController.changePassword);

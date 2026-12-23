@@ -5,7 +5,15 @@ const COOKIE_OPTIONS = {
   httpOnly: true,
   sameSite: 'lax' as const,
   secure: process.env.NODE_ENV === 'production',
+  path: '/',
   maxAge: 7 * 24 * 60 * 60 * 1000,
+};
+
+const CLEAR_COOKIE_OPTIONS = {
+  httpOnly: true,
+  sameSite: 'lax' as const,
+  secure: process.env.NODE_ENV === 'production',
+  path: '/',
 };
 
 export const authController = {
@@ -29,9 +37,16 @@ export const authController = {
     }
   },
 
-  async logout(_req: Request, res: Response): Promise<void> {
-    res.clearCookie('clib_session', COOKIE_OPTIONS);
-    res.json({ data: { loggedOut: true } });
+  async logout(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (req.user?.userId) {
+        await authService.logout(req.user.userId);
+      }
+      res.clearCookie('clib_session', CLEAR_COOKIE_OPTIONS);
+      res.json({ data: { loggedOut: true } });
+    } catch (err) {
+      next(err);
+    }
   },
 
   async me(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -46,6 +61,22 @@ export const authController = {
   async updateProfile(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const user = await authService.updateProfile(req.user!.userId, req.body);
+      res.json({ data: user });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async requestAvatarChange(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const user = await authService.requestAvatarChange(
+        req.user!.userId,
+        req.body.avatarRef
+      );
       res.json({ data: user });
     } catch (err) {
       next(err);

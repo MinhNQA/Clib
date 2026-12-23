@@ -11,7 +11,7 @@ export const catalogController = {
     try {
       const search =
         typeof req.query.search === 'string' ? req.query.search : undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 10000);
+      const limit = Math.max(1, Math.min(Number(req.query.limit) || 50, 10000));
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await catalogService.listBooks({
@@ -34,7 +34,7 @@ export const catalogController = {
     try {
       const search =
         typeof req.query.search === 'string' ? req.query.search : undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 10000);
+      const limit = Math.max(1, Math.min(Number(req.query.limit) || 50, 10000));
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
       const result = await catalogService.listBooks({
@@ -157,6 +157,88 @@ export const catalogController = {
         req.user!.role as Role
       );
       res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async listOptions(
+    _req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const data = await catalogService.listCatalogOptions();
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async createOption(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const data = await catalogService.createCatalogOption(
+        req.body.kind,
+        req.body.name,
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.status(201).json({ data });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async updateOption(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const data = await catalogService.updateCatalogOption(
+        String(req.params.id),
+        req.body.name,
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async deleteOption(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const data = await catalogService.deleteCatalogOption(
+        String(req.params.id),
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async deduplicateOptions(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const data = await catalogService.deduplicateAndSyncOptions({
+        actorId: req.user!.userId,
+        actorRole: req.user!.role as Role,
+      });
+      res.json({ data });
     } catch (err) {
       next(err);
     }

@@ -18,7 +18,14 @@ declare global {
 }
 
 export function getJwtSecret(): string {
-  return process.env.JWT_SECRET || 'dev-clib-secret-change-in-prod';
+  const secret = process.env.JWT_SECRET;
+  if (process.env.NODE_ENV === 'production') {
+    if (!secret || secret.length < 32) {
+      throw new Error('JWT_SECRET must be set and at least 32 characters in production');
+    }
+    return secret;
+  }
+  return secret || 'dev-clib-secret-change-in-prod';
 }
 
 export async function authenticate(
@@ -41,7 +48,7 @@ export async function authenticate(
   try {
     const payload = jwt.verify(token, getJwtSecret()) as AuthPayload;
     const user = await UserModel.findById(payload.userId)
-      .select('sessionVersion isLocked')
+      .select('sessionVersion isLocked role')
       .lean();
     if (
       !user ||
@@ -51,7 +58,7 @@ export async function authenticate(
       next(Errors.unauthorized('Invalid or expired session'));
       return;
     }
-    req.user = payload;
+    req.user = { userId: payload.userId, role: user.role, sv: payload.sv };
     next();
   } catch {
     next(Errors.unauthorized('Invalid or expired session'));

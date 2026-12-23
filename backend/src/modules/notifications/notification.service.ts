@@ -1,5 +1,5 @@
 import { NotificationModel, NotificationTarget } from './notification.model.js';
-import { Errors } from '../../shared/errors.js';
+import { assertValidObjectId, Errors } from '../../shared/errors.js';
 
 export const notificationService = {
   async notify(
@@ -20,6 +20,7 @@ export const notificationService = {
   async listForUser(recipientId: string, limit = 50, cursor?: string) {
     const query: Record<string, unknown> = { recipientId };
     if (cursor) {
+      assertValidObjectId(cursor, 'cursor');
       query._id = { $lt: cursor };
     }
     const items = await NotificationModel.find(query)
@@ -33,6 +34,7 @@ export const notificationService = {
   },
 
   async markRead(notificationId: string, recipientId: string) {
+    assertValidObjectId(notificationId, 'notificationId');
     const updated = await NotificationModel.findOneAndUpdate(
       { _id: notificationId, recipientId },
       { $set: { readAt: new Date() } },

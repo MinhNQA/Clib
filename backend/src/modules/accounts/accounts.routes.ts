@@ -8,6 +8,14 @@ import { accountsController } from './accounts.controller.js';
 
 export const accountsRouter = Router();
 
+const strongPasswordSchema = z
+  .string()
+  .min(8, 'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)')
+  .refine(
+    (v) => /[A-Za-z]/.test(v) && /\d/.test(v),
+    'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)'
+  );
+
 const reviewSchema = z.object({
   body: z.object({
     decision: z.enum(['APPROVE', 'REJECT']),
@@ -25,7 +33,7 @@ const bulkReviewSchema = z.object({
 
 const adminCreateSchema = z.object({
   body: z.object({
-    name: z.string().min(2),
+    name: z.string().trim().min(2).max(100),
     username: z
       .string()
       .trim()
@@ -33,9 +41,9 @@ const adminCreateSchema = z.object({
         /^[A-Za-z0-9][A-Za-z0-9._-]{3,29}$/,
         'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)'
       ),
-    phone: z.string().min(8),
-    cccd: z.string().min(9),
-    password: z.string().min(6),
+    phone: z.string().trim().min(8),
+    cccd: z.string().trim().min(9),
+    password: strongPasswordSchema,
     role: z.enum(['HSSV', 'CB', 'NV', 'GV', 'TT', 'PHT', 'AD']),
     className: z.string().optional(),
     department: z.string().optional(),
@@ -46,7 +54,7 @@ const adminUpdateSchema = z.object({
   body: z.object({
     role: z.enum(['HSSV', 'CB', 'NV', 'GV', 'TT', 'PHT', 'AD']).optional(),
     isLocked: z.boolean().optional(),
-    resetPassword: z.string().min(6).optional(),
+    resetPassword: strongPasswordSchema.optional(),
   }),
 });
 
@@ -82,6 +90,13 @@ accountsRouter.post(
   authorize('PHT', 'AD'),
   validate(reviewSchema),
   accountsController.review
+);
+accountsRouter.post(
+  '/staff/accounts/:id/avatar-review',
+  authenticate,
+  authorize('TT'),
+  validate(reviewSchema),
+  accountsController.reviewAvatar
 );
 
 accountsRouter.get(

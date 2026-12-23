@@ -3,6 +3,7 @@ import { Link, Navigate } from 'react-router-dom';
 import { useStore } from '../store/store';
 import { Badge, Button, Field, PageHeader, PasswordInput } from '../components/ui';
 import { useToast } from '../components/shell';
+import { maskCCCD } from '../lib/text';
 import { readAsDataURL, validateBirthYear, validateCCCD, validateImage, validatePassword, validatePhone } from '../lib/validation';
 import { BORROWER_ROLES, ROLE_LABEL, type Role } from '../types';
 
@@ -36,14 +37,36 @@ export function ProfilePage() {
           </div>
           <dl className="detail-grid">
             <dt>Tên đăng nhập</dt><dd>{me.username || '—'}</dd>
-            <dt>Số CCCD</dt><dd>{me.cccd || '—'}</dd>
+            <dt>Số CCCD</dt><dd>{maskCCCD(me.cccd)}</dd>
             <dt>SĐT</dt><dd>{me.phone}</dd>
             {me.role === 'HSSV' && <><dt>Lớp</dt><dd>{me.className}</dd><dt>Năm sinh</dt><dd>{me.birthYear}</dd></>}
             {me.role !== 'HSSV' && me.dept && <><dt>Khoa/Đơn vị</dt><dd>{me.dept}</dd></>}
           </dl>
-          <div className="muted">Tên đăng nhập không thể thay đổi sau khi tạo (BR-71). Ảnh chân dung, SĐT và CCCD có thể chỉnh sửa và gửi duyệt lại khi hồ sơ bị từ chối.</div>
+          <div className="muted">Tên đăng nhập không thể thay đổi sau khi tạo (BR-71). Thành viên có thể gửi yêu cầu đổi ảnh đại diện trong trang Cài đặt (cần Thủ thư duyệt).</div>
           {me.status === 'Bị từ chối' && me.rejectReason && (
-            <div className="error-banner">Lý do từ chối: {me.rejectReason}</div>
+            <div className="error-banner">Lý do từ chối hồ sơ: {me.rejectReason}</div>
+          )}
+          {me.avatarStatus === 'PENDING' && (
+            <div className="notice warn">
+              <div className="notice-body">
+                <strong>Yêu cầu đổi ảnh đại diện đang chờ Thủ thư duyệt</strong>
+                Ảnh đại diện hiện tại sẽ tiếp tục hiển thị cho đến khi ảnh mới được chấp nhận.
+              </div>
+              {!me.mustChangePassword && (
+                <Link className="btn btn-outline btn-sm" to="/cai-dat">Xem</Link>
+              )}
+            </div>
+          )}
+          {me.avatarStatus === 'REJECTED' && (
+            <div className="notice alert">
+              <div className="notice-body">
+                <strong>Yêu cầu đổi ảnh đại diện bị từ chối</strong>
+                {me.avatarRejectReason ? `Lý do: ${me.avatarRejectReason}. ` : ''}Hệ thống vẫn đang giữ ảnh đại diện trước đó của bạn.
+              </div>
+              {!me.mustChangePassword && (
+                <Link className="btn btn-outline btn-sm" to="/cai-dat">Tải ảnh khác</Link>
+              )}
+            </div>
           )}
         </div>
 
@@ -65,7 +88,7 @@ export function ProfilePage() {
             <div className="card stack">
               <div className="card-title" style={{ marginBottom: 0 }}>Bảo mật & ảnh đại diện</div>
               <p className="muted" style={{ margin: 0 }}>
-                Để tự đổi mật khẩu hoặc quản lý ảnh đại diện, vui lòng mở trang Cài đặt tài khoản (SCR-29).
+                Để tự đổi mật khẩu hoặc gửi yêu cầu đổi ảnh đại diện, vui lòng mở trang Cài đặt tài khoản (SCR-29).
               </p>
               <div>
                 <Link className="btn btn-primary btn-sm" to="/cai-dat">
@@ -80,7 +103,7 @@ export function ProfilePage() {
   );
 }
 
-// Cài đặt tài khoản (SCR-29, UC-26, BR-72): đổi mật khẩu và xem/quản lý ảnh đại diện.
+// Cài đặt tài khoản (SCR-29, UC-26, BR-72): đổi mật khẩu và gửi yêu cầu đổi ảnh đại diện.
 export function SettingsPage() {
   const { me, changePassword } = useStore();
   const toast = useToast();
@@ -88,30 +111,15 @@ export function SettingsPage() {
   if (me.mustChangePassword) return <Navigate to="/ho-so" replace />;
 
   const canShowAvatarSection =
-    (BORROWER_ROLES as Role[]).includes(me.role) && me.status === 'Đã duyệt';
+    (BORROWER_ROLES as Role[]).includes(me.role) &&
+    (me.status === 'Đã duyệt' || me.status === 'Bị từ chối');
 
   return (
     <>
       <PageHeader title="Cài đặt tài khoản" />
       <div className="two-col">
         {canShowAvatarSection && (
-          <div className="card stack">
-            <div className="card-title" style={{ marginBottom: 0 }}>Ảnh đại diện</div>
-            <div className="avatar-pick">
-              {me.avatar ? (
-                <img src={me.avatar} alt={`Ảnh của ${me.name}`} />
-              ) : (
-                <span className="thumb" style={{ width: 72, height: 72 }} />
-              )}
-              <div>
-                <strong>{me.name}</strong>
-                <div className="muted">{ROLE_LABEL[me.role]} · @{me.username || '—'}</div>
-              </div>
-            </div>
-            <div className="hint-line">
-              Ảnh đại diện đang hiển thị là ảnh đã được duyệt.
-            </div>
-          </div>
+          <AvatarChangeCard key={`avatar-${me.id}`} />
         )}
 
         <PasswordForm
@@ -122,6 +130,144 @@ export function SettingsPage() {
         />
       </div>
     </>
+  );
+}
+
+function AvatarChangeCard() {
+  const { me, requestAvatarChange } = useStore();
+  const toast = useToast();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (!me) return null;
+
+  const onFile = async (f: File | null) => {
+    setFile(f);
+    if (!f) {
+      setPreview(null);
+      setErr(null);
+      return;
+    }
+    const validationErr = validateImage(f);
+    if (validationErr) {
+      setPreview(null);
+      setErr(validationErr);
+      return;
+    }
+    setErr(null);
+    setPreview(await readAsDataURL(f));
+  };
+
+  const clearSelection = () => {
+    setFile(null);
+    setPreview(null);
+    setErr(null);
+    if (fileRef.current) fileRef.current.value = '';
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!preview) {
+      setErr('Vui lòng chọn ảnh mới (JPG hoặc PNG, tối đa 5 MB).');
+      return;
+    }
+    setBusy(true);
+    const r = await requestAvatarChange(preview);
+    setBusy(false);
+    if (!r.ok) {
+      setErr(r.error ?? 'Không thể gửi yêu cầu đổi ảnh đại diện.');
+      return;
+    }
+    clearSelection();
+    toast('Đã gửi yêu cầu đổi ảnh đại diện, chờ Thủ thư duyệt.', 'ok');
+  };
+
+  return (
+    <form className="card stack" onSubmit={submit} noValidate>
+      <div className="card-title" style={{ marginBottom: 0 }}>
+        <span>Ảnh đại diện</span>
+        {me.avatarStatus === 'PENDING' && <Badge>Chờ duyệt ảnh</Badge>}
+        {me.avatarStatus === 'REJECTED' && <Badge>Đã từ chối ảnh</Badge>}
+        {me.avatarStatus === 'APPROVED' && <Badge>Đã duyệt</Badge>}
+      </div>
+
+      <div className="grid-2">
+        <div className="stack" style={{ gap: 6 }}>
+          <span className="field-label">Ảnh đại diện hiện tại</span>
+          <div className="avatar-pick">
+            {me.avatar ? (
+              <img src={me.avatar} alt={`Ảnh hiện tại của ${me.name}`} />
+            ) : (
+              <span className="thumb" style={{ width: 72, height: 72 }} aria-hidden />
+            )}
+            <div className="muted">
+              {me.avatar ? 'Đang được hiển thị' : 'Chưa có ảnh'}
+            </div>
+          </div>
+        </div>
+
+        {(me.avatarStatus === 'PENDING' || me.avatarStatus === 'REJECTED') && me.pendingAvatar && (
+          <div className="stack" style={{ gap: 6 }}>
+            <span className="field-label">
+              {me.avatarStatus === 'PENDING' ? 'Ảnh mới đang chờ duyệt' : 'Ảnh mới bị từ chối'}
+            </span>
+            <div className="avatar-pick">
+              <img src={me.pendingAvatar} alt="Ảnh đại diện mới đề xuất" />
+              <div className="muted">
+                {me.avatarStatus === 'PENDING'
+                  ? 'Chờ Thủ thư xem xét'
+                  : 'Không được chấp nhận'}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {me.avatarStatus === 'REJECTED' && (
+        <div className="error-banner" role="alert">
+          Yêu cầu đổi ảnh gần nhất bị từ chối
+          {me.avatarRejectReason ? `: ${me.avatarRejectReason}` : ''}. Hệ thống vẫn giữ nguyên ảnh đại diện trước đó — bạn có thể chọn và gửi lại ảnh khác.
+        </div>
+      )}
+
+      {me.avatarStatus === 'PENDING' && (
+        <div className="hint-line">
+          Ảnh đại diện hiện tại vẫn được sử dụng cho đến khi Thủ thư chấp nhận ảnh mới. Bạn có thể gửi ảnh khác nếu muốn thay thế yêu cầu đang chờ.
+        </div>
+      )}
+
+      <Field
+        label="Chọn ảnh đại diện mới"
+        error={err}
+        hint="Chấp nhận JPG hoặc PNG, tối đa 5 MB. Thủ thư sẽ duyệt trước khi áp dụng."
+      >
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/jpeg,image/png"
+          onChange={(e) => onFile(e.target.files?.[0] ?? null)}
+        />
+      </Field>
+
+      {preview && (
+        <div className="avatar-pick">
+          <img src={preview} alt="Xem trước ảnh mới" />
+          <div className="stack" style={{ gap: 4 }}>
+            <strong>{file?.name ?? 'Ảnh đã chọn'}</strong>
+            <button type="button" className="link" style={{ textAlign: 'left' }} onClick={clearSelection}>
+              Hủy chọn ảnh
+            </button>
+          </div>
+        </div>
+      )}
+
+      <Button type="submit" disabled={busy || !preview || !!err}>
+        {busy ? 'Đang gửi…' : 'Gửi Thủ thư duyệt'}
+      </Button>
+    </form>
   );
 }
 

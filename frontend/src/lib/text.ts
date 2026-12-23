@@ -2,9 +2,32 @@
 export function normalize(s: string): string {
   return s
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
+}
+
+export function normalizeCatalogKey(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanCatalogName(s: string): string {
+  return s.normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+export function hasVietnameseDiacritics(s: string): boolean {
+  return /[^\x00-\x7F]/.test(s.normalize('NFC'));
+}
+
+export function maskCCCD(c?: string): string {
+  if (!c || !c.trim()) return '— (đã mã hóa)';
+  return `••••••••${c.trim().slice(-4)}`;
 }

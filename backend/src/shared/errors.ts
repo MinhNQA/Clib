@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+
 export class AppError extends Error {
   public readonly statusCode: number;
   public readonly code: string;
@@ -28,4 +30,20 @@ export const Errors = {
     new AppError(404, 'NOT_FOUND', `${resource} not found`),
   conflict: (code: string, message: string, details?: Record<string, unknown>) =>
     new AppError(409, code, message, details),
+  tooManyRequests: (
+    code: string,
+    message: string,
+    details?: Record<string, unknown>
+  ) => new AppError(429, code, message, details),
+  serviceUnavailable: (message = 'Database service temporarily unavailable') =>
+    new AppError(503, 'SERVICE_UNAVAILABLE', message),
 };
+
+export function assertValidObjectId(
+  id: string | undefined,
+  label = 'ID'
+): asserts id is string {
+  if (!id || typeof id !== 'string' || !mongoose.Types.ObjectId.isValid(id)) {
+    throw Errors.validation(`Invalid ${label}`);
+  }
+}

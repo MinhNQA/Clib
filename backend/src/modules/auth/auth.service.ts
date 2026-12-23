@@ -19,6 +19,8 @@ function sanitizeUser(user: any) {
   const obj = user.toObject ? user.toObject() : { ...user };
   delete obj.passwordHash;
   delete obj.cccdHash;
+  delete obj.loginFailures;
+  delete obj.loginLockedUntil;
   delete obj.passwordChangeFailures;
   delete obj.passwordChangeLockedUntil;
   delete obj.sessionVersion;
@@ -103,13 +105,69 @@ export const authService = {
       throw Errors.unauthorized('Invalid credentials');
     }
 
+    if (user.isLocked) {
+      throw Errors.forbidden('Account is locked by administrator');
+    }
+
+    const nowMs = Date.now();
+    if (user.loginLockedUntil && user.loginLockedUntil.getTime() > nowMs) {
+      const remainingMinutes = Math.max(
+        1,
+        Math.ceil((user.loginLockedUntil.getTime() - nowMs) / 60000)
+      );
+      throw Errors.tooManyRequests(
+        'LOGIN_LOCKED',
+        `Bạn đã đăng nhập sai 5 lần liên tiếp. Tài khoản tạm khóa đăng nhập, vui lòng thử lại sau ${remainingMinutes} phút.`,
+        {
+          lockedUntil: user.loginLockedUntil.toISOString(),
+          remainingMinutes,
+        }
+      );
+    }
+
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) {
+      const baseFailures =
+        user.loginLockedUntil && user.loginLockedUntil.getTime() <= nowMs
+          ? 0
+          : (user.loginFailures ?? 0);
+      const nextFailures = baseFailures + 1;
+      if (nextFailures >= 5) {
+        const lockedUntil = new Date(nowMs + 15 * 60 * 1000);
+        await UserModel.updateOne(
+          { _id: user._id },
+          { $set: { loginFailures: 0, loginLockedUntil: lockedUntil } }
+        );
+        await auditService.log({
+          actorId: String(user._id),
+          actorRole: user.role,
+          action: 'LOGIN_TEMPORARILY_LOCKED',
+          targetType: 'User',
+          targetId: String(user._id),
+          reason: '5 consecutive failed login attempts (15m ban)',
+        });
+        throw Errors.tooManyRequests(
+          'LOGIN_LOCKED',
+          'Bạn đã đăng nhập sai 5 lần liên tiếp. Tài khoản bị tạm khóa đăng nhập trong 15 phút.',
+          {
+            lockedUntil: lockedUntil.toISOString(),
+            remainingMinutes: 15,
+          }
+        );
+      }
+
+      await UserModel.updateOne(
+        { _id: user._id },
+        { $set: { loginFailures: nextFailures, loginLockedUntil: null } }
+      );
       throw Errors.unauthorized('Invalid credentials');
     }
 
-    if (user.isLocked) {
-      throw Errors.forbidden('Account is locked by administrator');
+    if ((user.loginFailures ?? 0) > 0 || user.loginLockedUntil) {
+      await UserModel.updateOne(
+        { _id: user._id },
+        { $set: { loginFailures: 0, loginLockedUntil: null } }
+      );
     }
 
     const token = jwt.sign(
@@ -119,6 +177,57 @@ export const authService = {
     );
 
     return { token, user: sanitizeUser(user) };
+  },
+
+  async logout(userId: string) {
+    await UserModel.updateOne({ _id: userId }, { $inc: { sessionVersion: 1 } });
+  },
+
+  async requestAvatarChange(userId: string, avatarRef: string) {
+    const user = await UserModel.findById(userId);
+    if (!user) throw Errors.notFound('User');
+
+    if (
+      !BORROWER_ROLES.includes(user.role) ||
+      (user.status !== 'APPROVED' && user.status !== 'REJECTED') ||
+      user.isLocked
+    ) {
+      throw Errors.forbidden(
+        'Chỉ thành viên được phép gửi yêu cầu đổi ảnh đại diện.'
+      );
+    }
+
+    user.pendingAvatarRef = avatarRef;
+    user.avatarStatus = 'PENDING';
+    user.avatarRejectReason = undefined;
+    await user.save();
+
+    await auditService.log({
+      actorId: userId,
+      actorRole: user.role,
+      action: 'AVATAR_CHANGE_REQUESTED',
+      targetType: 'User',
+      targetId: userId,
+    });
+
+    const librarians = await UserModel.find({
+      role: 'TT',
+      isLocked: false,
+    })
+      .select('_id')
+      .lean();
+    await Promise.all(
+      librarians.map((tt) =>
+        notificationService.notify(
+          String(tt._id),
+          'AVATAR_CHANGE_REQUESTED',
+          `Thành viên ${user.name} đã gửi yêu cầu đổi ảnh đại diện chờ duyệt.`,
+          'approvals'
+        )
+      )
+    );
+
+    return sanitizeUser(user);
   },
 
   async getMe(userId: string) {

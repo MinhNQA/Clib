@@ -6,6 +6,8 @@ import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { connectDB } from './config/db.js';
 import { errorHandler } from './middleware/error-handler.js';
+import { sanitizeInput } from './middleware/sanitize.js';
+import { csrfProtect, getAllowedOrigins } from './middleware/csrf.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { accountsRouter } from './modules/accounts/accounts.routes.js';
 import { catalogRouter } from './modules/catalog/catalog.routes.js';
@@ -19,32 +21,41 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+
 app.use(helmet());
 app.use(
   cors({
-    origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+    origin: getAllowedOrigins(),
     credentials: true,
   })
 );
 app.use(express.json({ limit: '10mb' }));
+app.use(sanitizeInput);
 app.use(cookieParser());
+app.use(csrfProtect);
 
-app.use('/api', async (_req, _res, next) => {
-  try {
-    await connectDB();
-    next();
-  } catch (err) {
-    next(err);
+app.get('/api/health', async (_req: Request, res: Response) => {
+  if (mongoose.connection.readyState !== 1) {
+    await connectDB().catch(() => {});
   }
-});
-
-app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     message: 'Clib backend is running',
     db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
     timestamp: new Date().toISOString(),
   });
+});
+
+app.use('/api/v1', async (_req, _res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get('/api/v1/openapi.json', (_req: Request, res: Response) => {
@@ -68,7 +79,10 @@ if (!process.env.VERCEL) {
       });
     })
     .catch((err) => {
-      console.error('Failed to connect to MongoDB:', err);
+      console.error(
+        'Failed to connect to MongoDB:',
+        err instanceof Error ? err.message : 'Unknown error'
+      );
       process.exit(1);
     });
 }

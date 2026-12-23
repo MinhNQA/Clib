@@ -15,6 +15,18 @@ export const BORROWER_ROLES: BorrowerRole[] = ['HSSV', 'CB', 'NV', 'GV'];
 
 export type AccountStatus = 'Chờ duyệt' | 'Đã duyệt' | 'Bị từ chối' | 'Bị khóa';
 
+export type AvatarStatus = 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export type CatalogOptionKind = 'COLUMN' | 'GENRE';
+
+export interface CatalogOption {
+  id: string;
+  kind: CatalogOptionKind;
+  name: string;
+  normalizedKey: string;
+  bookCount?: number;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -27,11 +39,16 @@ export interface User {
   birthYear?: number;
   dept?: string;
   avatar: string | null;
+  pendingAvatar?: string | null;
+  avatarStatus?: AvatarStatus;
+  avatarRejectReason?: string;
   status: AccountStatus;
   rejectReason?: string;
   consentAt: string;
   createdAt: string;
   mustChangePassword?: boolean;
+  loginFailures?: number;
+  loginLockedUntil?: string | null;
   passwordChangeFailures?: number;
   passwordChangeLockedUntil?: string | null;
 }

@@ -3,6 +3,7 @@ import mongoose, { Schema, Document } from 'mongoose';
 export type BorrowerRole = 'HSSV' | 'CB' | 'NV' | 'GV';
 export type Role = BorrowerRole | 'TT' | 'PHT' | 'AD';
 export type AccountStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type AvatarStatus = 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
 export interface IUser extends Document {
   legacyId?: string;
@@ -19,10 +20,15 @@ export interface IUser extends Document {
   birthYear?: number;
   department?: string;
   avatarRef?: string | null;
+  pendingAvatarRef?: string | null;
+  avatarStatus: AvatarStatus;
+  avatarRejectReason?: string;
   rejectReason?: string;
   consentAt: Date;
   mustChangePassword: boolean;
   sessionVersion: number;
+  loginFailures: number;
+  loginLockedUntil?: Date | null;
   passwordChangeFailures: number;
   passwordChangeLockedUntil?: Date | null;
   createdAt: Date;
@@ -54,10 +60,20 @@ const userSchema = new Schema<IUser>(
     birthYear: { type: Number },
     department: { type: String, trim: true },
     avatarRef: { type: String, default: null },
+    pendingAvatarRef: { type: String, default: null },
+    avatarStatus: {
+      type: String,
+      enum: ['NONE', 'PENDING', 'APPROVED', 'REJECTED'],
+      default: 'NONE',
+      index: true,
+    },
+    avatarRejectReason: { type: String, trim: true },
     rejectReason: { type: String, trim: true },
     consentAt: { type: Date, required: true, default: () => new Date() },
     mustChangePassword: { type: Boolean, default: false },
     sessionVersion: { type: Number, default: 0, required: true },
+    loginFailures: { type: Number, default: 0, required: true },
+    loginLockedUntil: { type: Date, default: null },
     passwordChangeFailures: { type: Number, default: 0, required: true },
     passwordChangeLockedUntil: { type: Date, default: null },
   },

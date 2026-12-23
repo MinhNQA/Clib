@@ -35,17 +35,30 @@ const ERROR_MESSAGES_VI: Record<string, string> = {
   USERNAME_ALREADY_EXISTS: 'Tên đăng nhập đã được sử dụng.',
   INVALID_CURRENT_PASSWORD: 'Mật khẩu cũ không đúng.',
   PASSWORD_CHANGE_LOCKED: 'Bạn đã nhập sai mật khẩu cũ 5 lần liên tiếp. Chức năng đổi mật khẩu tạm khóa 15 phút.',
+  LOGIN_LOCKED: 'Bạn đã đăng nhập sai 5 lần liên tiếp. Tài khoản bị tạm khóa đăng nhập trong 15 phút.',
   BORROWER_INELIGIBLE: 'Chỉ tài khoản đã duyệt và không bị khóa mới được mượn sách.',
   LOAN_LIMIT_REACHED: 'Bạn đã đạt giới hạn tối đa 2 phiếu mượn đang mở.',
   OVERDUE_LOAN_BLOCKS_BORROWING: 'Bạn đang có sách quá hạn, không thể mượn thêm.',
   DUPLICATE_OPEN_LOAN: 'Bạn đang có yêu cầu hoặc đang mượn tựa sách này.',
   NO_COPIES_AVAILABLE: 'Sách này hiện đã hết bản có sẵn.',
   DUPLICATE_BOOK_CODE: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.',
+  DUPLICATE_CATALOG_OPTION: 'Cột hoặc thể loại sách đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).',
+  CATALOG_OPTION_IN_USE: 'Không thể xóa vì đang có sách thuộc cột hoặc thể loại này.',
+  USER_HAS_OPEN_LOANS: 'Không thể khóa tài khoản khi còn giao dịch mượn/trả đang mở.',
   BOOK_HAS_OPEN_LOANS: 'Không thể xóa sách khi còn giao dịch đang mở.',
   TOTAL_BELOW_OPEN_LOANS: 'Số lượng sách không được nhỏ hơn số giao dịch đang mở.',
-  INVALID_STATE_TRANSITION: 'Trạng thái phiếu mượn không hợp lệ để thực hiện thao tác này.',
+  INVALID_STATE_TRANSITION: 'Trạng thái không hợp lệ để thực hiện thao tác này.',
+  SERVICE_UNAVAILABLE: 'Máy chủ dữ liệu tạm thời không khả dụng, vui lòng thử lại sau.',
   TOO_MANY_REQUESTS: 'Quá nhiều lần thử đăng nhập, vui lòng thử lại sau.',
 };
+
+const PREFER_SERVER_MESSAGE_CODES = new Set([
+  'LOGIN_LOCKED',
+  'DUPLICATE_CATALOG_OPTION',
+  'CATALOG_OPTION_IN_USE',
+  'VALIDATION_ERROR',
+  'USER_HAS_OPEN_LOANS',
+]);
 
 async function request<T>(
   path: string,
@@ -85,10 +98,11 @@ async function request<T>(
 
   if (!res.ok) {
     const code = body.error?.code || `HTTP_${res.status}`;
-    const friendlyMessage =
-      ERROR_MESSAGES_VI[code] ||
-      body.error?.message ||
-      'Đã xảy ra lỗi khi kết nối máy chủ.';
+    const friendlyMessage = PREFER_SERVER_MESSAGE_CODES.has(code)
+      ? body.error?.message || ERROR_MESSAGES_VI[code] || 'Đã xảy ra lỗi khi kết nối máy chủ.'
+      : ERROR_MESSAGES_VI[code] ||
+        body.error?.message ||
+        'Đã xảy ra lỗi khi kết nối máy chủ.';
     throw new ApiError(res.status, code, friendlyMessage);
   }
 
@@ -120,6 +134,7 @@ export const api = {
       method: 'PATCH',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }),
+  delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
   upload: async <T>(path: string, formData: FormData): Promise<T> => {
     if (APP_MODE === 'demo') {
       throw new ApiError(
@@ -143,10 +158,11 @@ export const api = {
 
     if (!res.ok) {
       const code = body.error?.code || `HTTP_${res.status}`;
-      const friendlyMessage =
-        ERROR_MESSAGES_VI[code] ||
-        body.error?.message ||
-        'Đã xảy ra lỗi khi tải tệp lên máy chủ.';
+      const friendlyMessage = PREFER_SERVER_MESSAGE_CODES.has(code)
+        ? body.error?.message || ERROR_MESSAGES_VI[code] || 'Đã xảy ra lỗi khi tải tệp lên máy chủ.'
+        : ERROR_MESSAGES_VI[code] ||
+          body.error?.message ||
+          'Đã xảy ra lỗi khi tải tệp lên máy chủ.';
       throw new ApiError(res.status, code, friendlyMessage);
     }
 
@@ -173,10 +189,11 @@ export const api = {
         // Ignore non-JSON error
       }
       const code = body.error?.code || `HTTP_${res.status}`;
-      const friendlyMessage =
-        ERROR_MESSAGES_VI[code] ||
-        body.error?.message ||
-        'Không thể tải xuống tệp Excel.';
+      const friendlyMessage = PREFER_SERVER_MESSAGE_CODES.has(code)
+        ? body.error?.message || ERROR_MESSAGES_VI[code] || 'Không thể tải xuống tệp Excel.'
+        : ERROR_MESSAGES_VI[code] ||
+          body.error?.message ||
+          'Không thể tải xuống tệp Excel.';
       throw new ApiError(res.status, code, friendlyMessage);
     }
 

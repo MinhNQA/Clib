@@ -53,7 +53,13 @@ export default function App() {
 
 function MembersPageRoute() {
   const { me } = useStore();
-  return <MembersPage canApprove={me?.role === 'PHT'} canBorrowForMember={me?.role === 'TT'} />;
+  return (
+    <MembersPage
+      canApprove={me?.role === 'PHT'}
+      canBorrowForMember={me?.role === 'TT'}
+      canReviewAvatar={me?.role === 'TT'}
+    />
+  );
 }
 
 function BooksViewRoute() {

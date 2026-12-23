@@ -1,13 +1,13 @@
 import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore, isOverdue, openCount } from '../store/store';
-import { OPEN_LOAN_STATUSES, type Book, type BookInput } from '../types';
+import { OPEN_LOAN_STATUSES, type Book, type BookInput, type CatalogOptionKind } from '../types';
 import { APP_MODE } from '../lib/api';
-import { Badge, Button, Dialog, Empty, Field, Kpi, PAGE_SIZE, PageHeader, Pager } from '../components/ui';
+import { Badge, Button, Dialog, Empty, Field, Kpi, PAGE_SIZE, PageHeader, Pager, Tabs } from '../components/ui';
 import { ExcelImportDialog } from '../components/ExcelImportDialog';
 import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
-import { normalize } from '../lib/text';
+import { cleanCatalogName, normalize, normalizeCatalogKey } from '../lib/text';
 
 // ---------- Dashboard Thủ thư (SCR-20) ----------
 export function LibrarianDashboard() {
@@ -17,6 +17,9 @@ export function LibrarianDashboard() {
   const pendingBorrow = state.loans.filter((l) => l.status === 'Chờ duyệt mượn');
   const pendingReturn = state.loans.filter((l) => l.status === 'Chờ duyệt trả');
   const overdue = state.loans.filter((l) => isOverdue(state, l));
+  const pendingAvatars = state.users.filter(
+    (u) => u.avatarStatus === 'PENDING' && Boolean(u.pendingAvatar)
+  );
   const members = state.users.filter((u) => ['HSSV', 'CB', 'NV', 'GV'].includes(u.role) && u.status === 'Đã duyệt').length;
   const actions = state.loans.filter((l) => l.approvedBy || l.returnApprovedBy).length;
   const recent = [...pendingBorrow, ...pendingReturn].sort((a, b) => (a.requestedAt < b.requestedAt ? 1 : -1)).slice(0, 5);
@@ -37,6 +40,10 @@ export function LibrarianDashboard() {
         <Link to="/phe-duyet?tab=overdue" className="kpi kpi-click" aria-label="Sách quá hạn">
           <div className="kpi-ico" aria-hidden>!</div>
           <div><div className="kpi-val warn-text">{overdue.length}</div><div className="kpi-lbl">Sách quá hạn</div></div>
+        </Link>
+        <Link to="/thanh-vien?tab=avatar" className="kpi kpi-click" aria-label="Đổi ảnh chờ duyệt">
+          <div className="kpi-ico" aria-hidden>◉</div>
+          <div><div className="kpi-val">{pendingAvatars.length}</div><div className="kpi-lbl">Đổi ảnh chờ duyệt</div></div>
         </Link>
         <Kpi ico="↺" val={actions} lbl="Số lần duyệt mượn/trả" />
       </div>
@@ -144,27 +151,41 @@ export function BookCatalogSection({
       ? b.availableCopies
       : Math.max(0, b.total - (openMap.get(b.id) ?? 0));
 
-  const columns = useMemo(
-    () =>
-      Array.from(
-        new Set(state.books.map((b) => b.column.trim()).filter(Boolean))
-      ).sort((a, b) => a.localeCompare(b, 'vi')),
-    [state.books]
-  );
+  const columns = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const opt of state.columns) {
+      const key = opt.normalizedKey || normalizeCatalogKey(opt.name);
+      if (key && !map.has(key)) map.set(key, opt.name);
+    }
+    for (const b of state.books) {
+      const cleaned = cleanCatalogName(b.column);
+      const key = normalizeCatalogKey(cleaned);
+      if (key && !map.has(key)) map.set(key, cleaned);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [state.columns, state.books]);
 
-  const bookTypes = useMemo(
-    () =>
-      Array.from(
-        new Set(state.books.map((b) => b.type.trim()).filter(Boolean))
-      ).sort((a, b) => a.localeCompare(b, 'vi')),
-    [state.books]
-  );
+  const bookTypes = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const opt of state.genres) {
+      const key = opt.normalizedKey || normalizeCatalogKey(opt.name);
+      if (key && !map.has(key)) map.set(key, opt.name);
+    }
+    for (const b of state.books) {
+      const cleaned = cleanCatalogName(b.type);
+      const key = normalizeCatalogKey(cleaned);
+      if (key && !map.has(key)) map.set(key, cleaned);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [state.genres, state.books]);
 
   const rows = useMemo(() => {
     const nq = normalize(q);
+    const typeKey = type ? normalizeCatalogKey(type) : '';
+    const colKey = col ? normalizeCatalogKey(col) : '';
     return state.books.filter((b) => {
-      if (type && b.type.trim() !== type) return false;
-      if (col && b.column.trim() !== col) return false;
+      if (typeKey && normalizeCatalogKey(b.type) !== typeKey) return false;
+      if (colKey && normalizeCatalogKey(b.column) !== colKey) return false;
       if (nq) {
         const hay = normalize(`${b.column} ${b.code} ${b.title} ${b.type} ${b.note}`);
         if (!hay.includes(nq)) return false;
@@ -382,6 +403,7 @@ export function BooksPage({
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [bulkDelOpen, setBulkDelOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   useEffect(() => {
     setSel((prev) => {
@@ -424,16 +446,33 @@ export function BooksPage({
   }, [sel, openLoansMap]);
   const deletableCount = sel.size - blockedDeleteCount;
 
-  const typeSuggestions = useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...state.books.map((b) => b.type.trim()).filter(Boolean),
-          ...DEFAULT_BOOK_TYPES,
-        ])
-      ).sort((a, b) => a.localeCompare(b, 'vi')),
-    [state.books]
-  );
+  const columnSuggestions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const opt of state.columns) {
+      const key = opt.normalizedKey || normalizeCatalogKey(opt.name);
+      if (key && !map.has(key)) map.set(key, opt.name);
+    }
+    for (const b of state.books) {
+      const cleaned = cleanCatalogName(b.column);
+      const key = normalizeCatalogKey(cleaned);
+      if (key && !map.has(key)) map.set(key, cleaned);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [state.columns, state.books]);
+
+  const typeSuggestions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const opt of state.genres) {
+      const key = opt.normalizedKey || normalizeCatalogKey(opt.name);
+      if (key && !map.has(key)) map.set(key, opt.name);
+    }
+    for (const b of state.books) {
+      const cleaned = cleanCatalogName(b.type);
+      const key = normalizeCatalogKey(cleaned);
+      if (key && !map.has(key)) map.set(key, cleaned);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [state.genres, state.books]);
 
   const handleExport = async () => {
     setExportBusy(true);
@@ -492,6 +531,11 @@ export function BooksPage({
                   </Button>
                 </>
               )}
+              {editable && (
+                <Button variant="outline" onClick={() => setOptionsOpen(true)}>
+                  🗂 Quản lý Cột & Thể loại
+                </Button>
+              )}
               {editable && <Button onClick={() => setEditing('new')}>+ Thêm sách</Button>}
             </>
           )
@@ -522,6 +566,7 @@ export function BooksPage({
         <BookForm
           initial={editing === 'new' ? null : editing}
           existingBooks={state.books}
+          columnSuggestions={columnSuggestions}
           typeSuggestions={typeSuggestions}
           openCount={editing === 'new' ? 0 : openCount(state, editing.id)}
           onClose={() => setEditing(null)}
@@ -575,6 +620,7 @@ export function BooksPage({
       {editable && bulkEditOpen && (
         <BulkBookEditDialog
           count={sel.size}
+          columnSuggestions={columnSuggestions}
           typeSuggestions={typeSuggestions}
           onClose={() => setBulkEditOpen(false)}
           onSave={async (patch) => {
@@ -634,6 +680,10 @@ export function BooksPage({
         ) : null}
       </Dialog>
 
+      {editable && optionsOpen && (
+        <CatalogOptionsDialog onClose={() => setOptionsOpen(false)} />
+      )}
+
       {canExcel && (
         <ExcelImportDialog
           open={importOpen}
@@ -655,11 +705,13 @@ export function BooksPage({
 
 function BulkBookEditDialog({
   count,
+  columnSuggestions,
   typeSuggestions,
   onClose,
   onSave,
 }: {
   count: number;
+  columnSuggestions: string[];
   typeSuggestions: string[];
   onClose: () => void;
   onSave: (patch: {
@@ -669,6 +721,7 @@ function BulkBookEditDialog({
     note?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
 }) {
+  const colListId = useId();
   const typeListId = useId();
   const [column, setColumn] = useState('');
   const [type, setType] = useState('');
@@ -724,10 +777,17 @@ function BulkBookEditDialog({
         {err && <div className="error-banner">{err}</div>}
         <Field label="Cột" hint="Để trống nếu giữ nguyên cột hiện tại">
           <input
+            list={colListId}
+            maxLength={50}
             placeholder="VD: Cột A1"
             value={column}
             onChange={(e) => setColumn(e.target.value)}
           />
+          <datalist id={colListId}>
+            {columnSuggestions.map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
         </Field>
         <div className="grid-2">
           <Field label="Loại" hint="Chọn gợi ý hoặc nhập loại mới (≤ 50 ký tự)">
@@ -790,6 +850,7 @@ function BulkBookEditDialog({
 function BookForm({
   initial,
   existingBooks,
+  columnSuggestions,
   typeSuggestions,
   openCount: open,
   onClose,
@@ -797,11 +858,13 @@ function BookForm({
 }: {
   initial: Book | null;
   existingBooks: Book[];
+  columnSuggestions: string[];
   typeSuggestions: string[];
   openCount: number;
   onClose: () => void;
   onSave: (b: BookInput) => Promise<{ ok: boolean; error?: string }>;
 }) {
+  const colListId = useId();
   const typeListId = useId();
   const [column, setColumn] = useState(initial?.column ?? '');
   const [code, setCode] = useState(initial?.code ?? '');
@@ -853,12 +916,19 @@ function BookForm({
       <form className="stack" onSubmit={submit} noValidate>
         {formErr && <div className="error-banner">{formErr}</div>}
         <div className="grid-2">
-          <Field label="Cột" required error={errs.column}>
+          <Field label="Cột" required error={errs.column} hint="Chọn gợi ý hoặc nhập cột mới">
             <input
+              list={colListId}
+              maxLength={50}
               placeholder="VD: Cột A1"
               value={column}
               onChange={(e) => setColumn(e.target.value)}
             />
+            <datalist id={colListId}>
+              {columnSuggestions.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
           </Field>
           <Field label="Mã" required error={errs.code}>
             <input
@@ -917,5 +987,363 @@ function BookForm({
         </div>
       </form>
     </Dialog>
+  );
+}
+
+// ---------- Quản lý độc lập Cột & Thể loại sách (chỉ Thủ thư) ----------
+function CatalogOptionsDialog({ onClose }: { onClose: () => void }) {
+  const {
+    state,
+    createCatalogOption,
+    updateCatalogOption,
+    deleteCatalogOption,
+    deduplicateCatalogOptions,
+  } = useStore();
+  const toast = useToast();
+  const [kind, setKind] = useState<CatalogOptionKind>('COLUMN');
+  const [newName, setNewName] = useState('');
+  const [q, setQ] = useState('');
+  const [addErr, setAddErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
+  const [editErr, setEditErr] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState<{ id: string; name: string } | null>(null);
+
+  const bookCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of state.books) {
+      const key = normalizeCatalogKey(kind === 'COLUMN' ? b.column : b.type);
+      if (key) map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return map;
+  }, [state.books, kind]);
+
+  const rawList = kind === 'COLUMN' ? state.columns : state.genres;
+  const rows = useMemo(() => {
+    const nq = normalizeCatalogKey(q);
+    return rawList
+      .map((o) => {
+        const key = o.normalizedKey || normalizeCatalogKey(o.name);
+        return {
+          ...o,
+          normalizedKey: key,
+          count: bookCountMap.get(key) ?? o.bookCount ?? 0,
+        };
+      })
+      .filter((o) => !nq || o.normalizedKey.includes(nq))
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  }, [rawList, q, bookCountMap]);
+
+  const handleAdd = async (e: FormEvent) => {
+    e.preventDefault();
+    setAddErr(null);
+    const cleaned = cleanCatalogName(newName);
+    if (!cleaned) {
+      setAddErr(kind === 'COLUMN' ? 'Vui lòng nhập tên cột.' : 'Vui lòng nhập tên thể loại.');
+      return;
+    }
+    if (cleaned.length > 50) {
+      setAddErr('Tối đa 50 ký tự.');
+      return;
+    }
+    const key = normalizeCatalogKey(cleaned);
+    const dup = rawList.find(
+      (o) => (o.normalizedKey || normalizeCatalogKey(o.name)) === key
+    );
+    if (dup) {
+      setAddErr(
+        kind === 'COLUMN'
+          ? `Cột "${dup.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+          : `Thể loại "${dup.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+      );
+      return;
+    }
+
+    setBusy(true);
+    const r = await createCatalogOption(kind, cleaned);
+    setBusy(false);
+    if (!r.ok) {
+      setAddErr(r.error ?? 'Không thể thêm.');
+      return;
+    }
+    setNewName('');
+    toast(kind === 'COLUMN' ? `Đã thêm cột "${cleaned}"` : `Đã thêm thể loại "${cleaned}"`, 'ok');
+  };
+
+  const handleSaveEdit = async (id: string) => {
+    setEditErr(null);
+    const cleaned = cleanCatalogName(editingName);
+    if (!cleaned) {
+      setEditErr('Tên không được để trống.');
+      return;
+    }
+    if (cleaned.length > 50) {
+      setEditErr('Tối đa 50 ký tự.');
+      return;
+    }
+    const key = normalizeCatalogKey(cleaned);
+    const dup = rawList.find(
+      (o) => o.id !== id && (o.normalizedKey || normalizeCatalogKey(o.name)) === key
+    );
+    if (dup) {
+      setEditErr(`Đã tồn tại "${dup.name}" (không phân biệt hoa thường và dấu tiếng Việt).`);
+      return;
+    }
+    setBusy(true);
+    const r = await updateCatalogOption(id, kind, cleaned);
+    setBusy(false);
+    if (!r.ok) {
+      setEditErr(r.error ?? 'Không thể cập nhật.');
+      return;
+    }
+    setEditingId(null);
+    setEditingName('');
+    toast('Đã cập nhật và đồng bộ các đầu sách liên quan', 'ok');
+  };
+
+  const handleDelete = async () => {
+    if (!confirmDel) return;
+    setBusy(true);
+    const r = await deleteCatalogOption(confirmDel.id, kind);
+    setBusy(false);
+    setConfirmDel(null);
+    if (!r.ok) {
+      toast(r.error ?? 'Không thể xóa.', 'error');
+      return;
+    }
+    toast(`Đã xóa "${confirmDel.name}"`, 'ok');
+  };
+
+  const handleDeduplicate = async () => {
+    setBusy(true);
+    const r = await deduplicateCatalogOptions();
+    setBusy(false);
+    if (!r.ok) {
+      toast(r.error ?? 'Không thể gộp trùng lặp.', 'error');
+      return;
+    }
+    const removed = r.removedCount ?? 0;
+    toast(
+      removed > 0
+        ? `Đã xóa ${removed} mục trùng lặp (không phân biệt hoa thường và dấu tiếng Việt)`
+        : 'Không có cột hoặc thể loại nào bị trùng lặp',
+      'ok'
+    );
+  };
+
+  return (
+    <>
+      <Dialog
+        open
+        title="Quản lý Cột & Thể loại sách"
+        onClose={() => {
+          if (!busy) onClose();
+        }}
+        footer={
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            Đóng
+          </Button>
+        }
+      >
+        <Tabs<CatalogOptionKind>
+          value={kind}
+          onChange={(k) => {
+            setKind(k);
+            setNewName('');
+            setAddErr(null);
+            setEditingId(null);
+            setEditErr(null);
+            setQ('');
+          }}
+          items={[
+            { key: 'COLUMN', label: 'Cột / Kệ sách', count: state.columns.length },
+            { key: 'GENRE', label: 'Thể loại sách', count: state.genres.length },
+          ]}
+        />
+
+        <form className="stack" style={{ gap: 8 }} onSubmit={handleAdd} noValidate>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+            <input
+              maxLength={50}
+              placeholder={
+                kind === 'COLUMN'
+                  ? 'Nhập tên cột mới (VD: Cột A1)…'
+                  : 'Nhập thể loại mới (VD: Giáo trình)…'
+              }
+              value={newName}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                if (addErr) setAddErr(null);
+              }}
+            />
+            <Button type="submit" disabled={busy} style={{ whiteSpace: 'nowrap' }}>
+              + Thêm
+            </Button>
+          </div>
+          {addErr && (
+            <div className="error-banner" role="alert">
+              {addErr}
+            </div>
+          )}
+          <div className="hint-line">
+            Hệ thống tự động kiểm tra trùng không phân biệt chữ hoa/thường và dấu tiếng Việt (VD: &ldquo;Giáo trình&rdquo; và &ldquo;giao trinh&rdquo; là trùng nhau).
+          </div>
+        </form>
+
+        <div className="toolbar" style={{ padding: 0 }}>
+          <input
+            className="search"
+            placeholder="Tìm trong danh sách…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            className="btn-sm"
+            disabled={busy}
+            onClick={handleDeduplicate}
+          >
+            ✨ Gộp trùng lặp
+          </Button>
+        </div>
+
+        <div style={{ maxHeight: 320, overflow: 'auto' }}>
+          {rows.length === 0 ? (
+            <Empty
+              title={kind === 'COLUMN' ? 'Chưa có cột nào' : 'Chưa có thể loại nào'}
+              hint="Thêm mới ở ô bên trên mà không cần tạo sách."
+            />
+          ) : (
+            <div className="table-wrap">
+              <table style={{ minWidth: 420 }}>
+                <thead>
+                  <tr>
+                    <th>{kind === 'COLUMN' ? 'Tên cột' : 'Tên thể loại'}</th>
+                    <th className="num">Số sách</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        {editingId === item.id ? (
+                          <div className="stack" style={{ gap: 4 }}>
+                            <input
+                              maxLength={50}
+                              value={editingName}
+                              onChange={(e) => {
+                                setEditingName(e.target.value);
+                                if (editErr) setEditErr(null);
+                              }}
+                              autoFocus
+                            />
+                            {editErr && (
+                              <span className="field-msg" role="alert">
+                                {editErr}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <strong>{item.name}</strong>
+                        )}
+                      </td>
+                      <td className="num">
+                        <Badge>{item.count}</Badge>
+                      </td>
+                      <td className="actions">
+                        {editingId === item.id ? (
+                          <>
+                            <Button
+                              className="btn-sm"
+                              disabled={busy}
+                              onClick={() => handleSaveEdit(item.id)}
+                            >
+                              Lưu
+                            </Button>{' '}
+                            <Button
+                              variant="outline"
+                              className="btn-sm"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingId(null);
+                                setEditErr(null);
+                              }}
+                            >
+                              Hủy
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              variant="outline"
+                              className="btn-sm"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingId(item.id);
+                                setEditingName(item.name);
+                                setEditErr(null);
+                              }}
+                            >
+                              ✎ Sửa
+                            </Button>{' '}
+                            <Button
+                              variant="outline"
+                              className="btn-sm"
+                              disabled={busy || item.count > 0}
+                              title={
+                                item.count > 0
+                                  ? `Không thể xóa vì đang có ${item.count} đầu sách sử dụng`
+                                  : undefined
+                              }
+                              onClick={() =>
+                                setConfirmDel({ id: item.id, name: item.name })
+                              }
+                            >
+                              🗑 Xóa
+                            </Button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={!!confirmDel}
+        danger
+        title={confirmDel ? `Xóa "${confirmDel.name}"?` : ''}
+        onClose={() => {
+          if (!busy) setConfirmDel(null);
+        }}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => setConfirmDel(null)}
+            >
+              Hủy
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={handleDelete}>
+              {busy ? 'Đang xóa…' : 'Xác nhận xóa'}
+            </Button>
+          </>
+        }
+      >
+        <p style={{ margin: 0 }}>
+          {kind === 'COLUMN'
+            ? 'Cột này hiện không có đầu sách nào sử dụng và sẽ bị xóa.'
+            : 'Thể loại này hiện không có đầu sách nào sử dụng và sẽ bị xóa.'}
+        </p>
+      </Dialog>
+    </>
   );
 }

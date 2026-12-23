@@ -11,6 +11,8 @@ import type {
   Book,
   BookInput,
   BorrowerRole,
+  CatalogOption,
+  CatalogOptionKind,
   Loan,
   LogEntry,
   Notification,
@@ -21,6 +23,11 @@ import { OPEN_LOAN_STATUSES } from '../types';
 import { addDays, diffDays, nextWorkday, todayISO } from '../lib/date';
 import { api, ApiError, APP_MODE } from '../lib/api';
 import {
+  cleanCatalogName,
+  hasVietnameseDiacritics,
+  normalizeCatalogKey,
+} from '../lib/text';
+import {
   SEED_BOOKS,
   SEED_LOANS,
   SEED_LOGS,
@@ -30,11 +37,13 @@ import {
 import {
   mapAudit,
   mapBook,
+  mapCatalogOption,
   mapLoan,
   mapNotification,
   mapUser,
   type BackendAuditDto,
   type BackendBookDto,
+  type BackendCatalogOptionDto,
   type BackendLoanDto,
   type BackendNotificationDto,
   type BackendUserDto,
@@ -55,6 +64,8 @@ import {
 export interface State {
   users: User[];
   books: Book[];
+  columns: CatalogOption[];
+  genres: CatalogOption[];
   loans: Loan[];
   notifications: Notification[];
   logs: LogEntry[];
@@ -70,6 +81,8 @@ export type Result = { ok: true } | { ok: false; error: string };
 const emptyState = (): State => ({
   users: [],
   books: [],
+  columns: [],
+  genres: [],
   loans: [],
   notifications: [],
   logs: [],
@@ -165,6 +178,20 @@ interface Ctx {
       Pick<User, 'avatar' | 'className' | 'dept' | 'birthYear' | 'phone' | 'cccd'>
     >
   ) => Promise<Result>;
+  requestAvatarChange: (avatarDataUrl: string) => Promise<Result>;
+  reviewAvatarChange: (
+    userId: string,
+    decision: 'APPROVE' | 'REJECT',
+    reason?: string
+  ) => Promise<Result>;
+  createCatalogOption: (kind: CatalogOptionKind, name: string) => Promise<Result>;
+  updateCatalogOption: (
+    id: string,
+    kind: CatalogOptionKind,
+    name: string
+  ) => Promise<Result>;
+  deleteCatalogOption: (id: string, kind: CatalogOptionKind) => Promise<Result>;
+  deduplicateCatalogOptions: () => Promise<Result & { removedCount?: number }>;
   exportAccountsExcel: (options?: {
     status?: string;
     template?: boolean;
@@ -261,10 +288,148 @@ function normalizeSavedBook(raw: Partial<Book> & { location?: string }, idx: num
   };
 }
 
+const INITIAL_DEMO_GENRES: string[] = [
+  'QLKD',
+  'QLNS',
+  'Giáo trình CNOT',
+  'TIN',
+  'PL',
+  'T.A',
+  'tiếng anh',
+  'tiếng trung',
+  'tiếng nga',
+  'tiếng pháp',
+  'tiếng nhật',
+  'CNOT',
+  'CĐT',
+  'UDPM',
+  'TKĐH',
+  'Giáo trình',
+  'nấu ăn',
+  'Y tế sức khỏe',
+  'Lý luận VH',
+  'Luật và NC',
+  'VH - DL',
+  'Nhân vật lịch sử',
+  'Hồ Chí Minh',
+  'VHVN',
+  'VH - Âu Mỹ',
+  'VH Đông Á',
+  'Tạp chí',
+  'nông nghiệp',
+  'VH',
+  'Khéo tay',
+  'Đảng',
+  'SGK 9',
+  'tiếng hàn',
+];
+
+function buildCatalogOptionId(kind: CatalogOptionKind, key: string): string {
+  return `${kind === 'COLUMN' ? 'COL' : 'GEN'}_${key}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function deduplicateDemoOptions(
+  existing: CatalogOption[],
+  kind: CatalogOptionKind,
+  books: Book[]
+): { options: CatalogOption[]; canonicalMap: Map<string, string>; removedCount: number } {
+  const groups = new Map<string, CatalogOption[]>();
+  let removedCount = 0;
+
+  for (const opt of existing) {
+    const cleaned = cleanCatalogName(opt.name);
+    const key = normalizeCatalogKey(cleaned);
+    if (!cleaned || !key) {
+      removedCount++;
+      continue;
+    }
+    const list = groups.get(key) ?? [];
+    list.push({ ...opt, kind, name: cleaned, normalizedKey: key });
+    groups.set(key, list);
+  }
+
+  const options: CatalogOption[] = [];
+  const canonicalMap = new Map<string, string>();
+
+  for (const [key, list] of groups.entries()) {
+    const winner = list.find((o) => hasVietnameseDiacritics(o.name)) ?? list[0];
+    if (list.length > 1) removedCount += list.length - 1;
+    options.push(winner);
+    canonicalMap.set(key, winner.name);
+  }
+
+  const bookVariants = new Map<string, string[]>();
+  for (const b of books) {
+    const raw = kind === 'COLUMN' ? b.column : b.type;
+    const cleaned = cleanCatalogName(raw);
+    const key = normalizeCatalogKey(cleaned);
+    if (!cleaned || !key || canonicalMap.has(key)) continue;
+    const variants = bookVariants.get(key) ?? [];
+    variants.push(cleaned);
+    bookVariants.set(key, variants);
+  }
+
+  for (const [key, variants] of bookVariants.entries()) {
+    const winnerName = variants.find((v) => hasVietnameseDiacritics(v)) ?? variants[0];
+    canonicalMap.set(key, winnerName);
+    options.push({
+      id: buildCatalogOptionId(kind, key),
+      kind,
+      name: winnerName,
+      normalizedKey: key,
+    });
+  }
+
+  options.sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  return { options, canonicalMap, removedCount };
+}
+
+function buildInitialDemoGenres(): CatalogOption[] {
+  const seedOptions: CatalogOption[] = INITIAL_DEMO_GENRES.map((name, idx) => {
+    const cleaned = cleanCatalogName(name);
+    const key = normalizeCatalogKey(cleaned);
+    return {
+      id: `GEN_SEED_${idx}_${key}`,
+      kind: 'GENRE',
+      name: cleaned,
+      normalizedKey: key,
+    };
+  });
+  return deduplicateDemoOptions(seedOptions, 'GENRE', SEED_BOOKS).options;
+}
+
+function ensureDemoOption(
+  list: CatalogOption[],
+  kind: CatalogOptionKind,
+  rawName: string
+): { canonicalName: string; nextList: CatalogOption[] } {
+  const cleaned = cleanCatalogName(rawName);
+  const key = normalizeCatalogKey(cleaned);
+  if (!cleaned || !key) return { canonicalName: cleaned, nextList: list };
+  const existing = list.find(
+    (o) => (o.normalizedKey || normalizeCatalogKey(o.name)) === key
+  );
+  if (existing) {
+    return { canonicalName: existing.name, nextList: list };
+  }
+  const nextList = [
+    ...list,
+    {
+      id: buildCatalogOptionId(kind, key),
+      kind,
+      name: cleaned,
+      normalizedKey: key,
+    },
+  ].sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  return { canonicalName: cleaned, nextList };
+}
+
 const defaultDemoState = (): State => ({
   ...emptyState(),
   users: SEED_USERS,
   books: SEED_BOOKS,
+  columns: deduplicateDemoOptions([], 'COLUMN', SEED_BOOKS).options,
+  genres: buildInitialDemoGenres(),
   loans: SEED_LOANS,
   notifications: SEED_NOTIFICATIONS,
   logs: SEED_LOGS,
@@ -284,22 +449,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void (async () => {
       const saved = await loadDemoState<Partial<State>>();
       if (!active) return;
-      const hydrated: State = saved
-        ? {
-            ...emptyState(),
-            users:
-              saved.users && saved.users.length > 0
-                ? saved.users.map(normalizeSavedUser)
-                : SEED_USERS,
-            books: saved.books ? saved.books.map(normalizeSavedBook) : SEED_BOOKS,
-            loans: saved.loans ?? SEED_LOANS,
-            notifications: saved.notifications ?? SEED_NOTIFICATIONS,
-            logs: saved.logs ?? SEED_LOGS,
-            sessionUserId: saved.sessionUserId ?? null,
-            today: saved.today ?? todayISO(),
-            authLoading: false,
-          }
-        : defaultDemoState();
+      let hydrated: State;
+      if (saved) {
+        const savedBooks = saved.books ? saved.books.map(normalizeSavedBook) : SEED_BOOKS;
+        const rawColumns = Array.isArray(saved.columns) ? saved.columns : [];
+        const rawGenres = Array.isArray(saved.genres)
+          ? saved.genres
+          : buildInitialDemoGenres();
+        const colSync = deduplicateDemoOptions(rawColumns, 'COLUMN', savedBooks);
+        const genSync = deduplicateDemoOptions(rawGenres, 'GENRE', savedBooks);
+        const normalizedBooks = savedBooks.map((b) => {
+          const ck = normalizeCatalogKey(b.column);
+          const gk = normalizeCatalogKey(b.type);
+          return {
+            ...b,
+            column: (ck && colSync.canonicalMap.get(ck)) || b.column,
+            type: (gk && genSync.canonicalMap.get(gk)) || b.type,
+          };
+        });
+        hydrated = {
+          ...emptyState(),
+          users:
+            saved.users && saved.users.length > 0
+              ? saved.users.map(normalizeSavedUser)
+              : SEED_USERS,
+          books: normalizedBooks,
+          columns: colSync.options,
+          genres: genSync.options,
+          loans: saved.loans ?? SEED_LOANS,
+          notifications: saved.notifications ?? SEED_NOTIFICATIONS,
+          logs: saved.logs ?? SEED_LOGS,
+          sessionUserId: saved.sessionUserId ?? null,
+          today: saved.today ?? todayISO(),
+          authLoading: false,
+        };
+      } else {
+        hydrated = defaultDemoState();
+      }
       demoHydratedRef.current = true;
       setMeUser(
         hydrated.users.find((u) => u.id === hydrated.sessionUserId) ?? null
@@ -316,6 +502,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void saveDemoState({
         users: state.users,
         books: state.books,
+        columns: state.columns,
+        genres: state.genres,
         loans: state.loans,
         notifications: state.notifications,
         logs: state.logs,
@@ -326,6 +514,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [
     state.users,
     state.books,
+    state.columns,
+    state.genres,
     state.loans,
     state.notifications,
     state.logs,
@@ -351,11 +541,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const isPHT = currentUser.role === 'PHT';
       const isAD = currentUser.role === 'AD';
 
-      const [booksRes, notifRes, loansRes, accountsRes, logsRes] =
+      const [booksRes, optionsRes, notifRes, loansRes, accountsRes, logsRes] =
         await Promise.all([
           api.get<{ data: BackendBookDto[] }>(
             isTT || isPHT || isAD ? '/staff/books?limit=10000' : '/books?limit=10000'
           ),
+          api.get<{
+            data: {
+              columns: BackendCatalogOptionDto[];
+              genres: BackendCatalogOptionDto[];
+            };
+          }>('/catalog/options'),
           api.get<{ data: BackendNotificationDto[] }>('/notifications?limit=100'),
           isBorrower
             ? api.get<{ data: BackendLoanDto[] }>('/loans/me?limit=100')
@@ -383,6 +579,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...prev,
         users: mappedUsers,
         books: booksRes.data.map(mapBook),
+        columns: (optionsRes.data?.columns ?? []).map(mapCatalogOption),
+        genres: (optionsRes.data?.genres ?? []).map(mapCatalogOption),
         loans: loansRes.data.map(mapLoan),
         notifications: notifRes.data.map(mapNotification),
         logs: logsRes.data.map(mapAudit),
@@ -446,12 +644,65 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (APP_MODE === 'demo') {
         const lower = clean.toLowerCase();
         const u = state.users.find(
-          (x) => (x.username ?? '').toLowerCase() === lower && x.password === password
+          (x) => (x.username ?? '').toLowerCase() === lower
         );
         if (!u) return { ok: false, error: 'Tên đăng nhập hoặc mật khẩu không đúng.' };
         if (u.status === 'Bị khóa') return { ok: false, error: 'Tài khoản đã bị khóa.' };
-        setMeUser(u);
-        setState((prev) => ({ ...prev, sessionUserId: u.id }));
+
+        const nowMs = Date.now();
+        if (
+          u.loginLockedUntil &&
+          new Date(u.loginLockedUntil).getTime() > nowMs
+        ) {
+          const remainingMin = Math.max(
+            1,
+            Math.ceil((new Date(u.loginLockedUntil).getTime() - nowMs) / 60000)
+          );
+          return {
+            ok: false,
+            error: `Bạn đã đăng nhập sai 5 lần liên tiếp. Tài khoản tạm khóa đăng nhập, vui lòng thử lại sau ${remainingMin} phút.`,
+          };
+        }
+
+        if (u.password !== password) {
+          const baseFailures =
+            u.loginLockedUntil && new Date(u.loginLockedUntil).getTime() <= nowMs
+              ? 0
+              : (u.loginFailures ?? 0);
+          const nextFailures = baseFailures + 1;
+          const lockedUntil =
+            nextFailures >= 5
+              ? new Date(nowMs + 15 * 60 * 1000).toISOString()
+              : null;
+          const failedUser: User = {
+            ...u,
+            loginFailures: nextFailures >= 5 ? 0 : nextFailures,
+            loginLockedUntil: lockedUntil,
+          };
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.map((x) => (x.id === u.id ? failedUser : x)),
+          }));
+          if (lockedUntil) {
+            return {
+              ok: false,
+              error:
+                'Bạn đã đăng nhập sai 5 lần liên tiếp. Tài khoản bị tạm khóa đăng nhập trong 15 phút.',
+            };
+          }
+          return { ok: false, error: 'Tên đăng nhập hoặc mật khẩu không đúng.' };
+        }
+
+        const loggedUser: User =
+          (u.loginFailures ?? 0) > 0 || u.loginLockedUntil
+            ? { ...u, loginFailures: 0, loginLockedUntil: null }
+            : u;
+        setMeUser(loggedUser);
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((x) => (x.id === u.id ? loggedUser : x)),
+          sessionUserId: loggedUser.id,
+        }));
         return { ok: true };
       }
       try {
@@ -806,7 +1057,380 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     },
 
-    exportAccountsExcel: async (options) => {
+    requestAvatarChange: async (avatarDataUrl) => {
+      if (APP_MODE === 'demo') {
+        if (!meUser) return { ok: false, error: 'Chưa đăng nhập.' };
+        if (
+          !borrowerRoles.includes(meUser.role) ||
+          (meUser.status !== 'Đã duyệt' && meUser.status !== 'Bị từ chối')
+        ) {
+          return {
+            ok: false,
+            error: 'Chỉ thành viên được phép gửi yêu cầu đổi ảnh đại diện.',
+          };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        const updatedUser: User = {
+          ...meUser,
+          pendingAvatar: avatarDataUrl,
+          avatarStatus: 'PENDING',
+          avatarRejectReason: undefined,
+        };
+        const ttNotifs: Notification[] = state.users
+          .filter((u) => u.role === 'TT' && u.status !== 'Bị khóa')
+          .map((tt, idx) => ({
+            id: `N${Date.now()}_${idx}`,
+            userId: tt.id,
+            text: `Thành viên ${meUser.name} đã gửi yêu cầu đổi ảnh đại diện chờ duyệt.`,
+            createdAt: nowIso,
+            read: false,
+            target: 'approvals',
+          }));
+        setMeUser(updatedUser);
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.id === meUser.id ? updatedUser : u)),
+          notifications: [...ttNotifs, ...prev.notifications],
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser.name,
+              actorRole: meUser.role,
+              action: 'Gửi yêu cầu đổi ảnh đại diện',
+              target: meUser.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
+        const res = await api.post<{ data: BackendUserDto }>('/me/avatar-request', {
+          avatarRef: avatarDataUrl,
+        });
+        const updatedUser = mapUser(res.data);
+        setMeUser(updatedUser);
+        await loadForUser(updatedUser);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
+    },
+
+    reviewAvatarChange: async (userId, decision, reason) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        if (
+          !target.pendingAvatar ||
+          (target.avatarStatus !== 'PENDING' && target.avatarStatus !== 'REJECTED')
+        ) {
+          return {
+            ok: false,
+            error: 'Không có yêu cầu đổi ảnh đại diện hợp lệ để xử lý.',
+          };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        if (decision === 'APPROVE') {
+          const updatedTarget: User = {
+            ...target,
+            avatar: target.pendingAvatar,
+            pendingAvatar: null,
+            avatarStatus: 'APPROVED',
+            avatarRejectReason: undefined,
+          };
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.map((u) => (u.id === userId ? updatedTarget : u)),
+            notifications: [
+              {
+                id: `N${Date.now()}`,
+                userId,
+                text: 'Yêu cầu đổi ảnh đại diện của bạn đã được Thủ thư phê duyệt.',
+                createdAt: nowIso,
+                read: false,
+                target: 'account',
+              },
+              ...prev.notifications,
+            ],
+            logs: [
+              {
+                id: `L${Date.now()}`,
+                time: nowIso,
+                actor: meUser?.name ?? 'Thủ thư',
+                actorRole: meUser?.role ?? 'TT',
+                action: 'Duyệt đổi ảnh đại diện',
+                target: target.name,
+              },
+              ...prev.logs,
+            ],
+          }));
+          if (meUser?.id === userId) setMeUser(updatedTarget);
+          return { ok: true };
+        }
+
+        const clean = (reason ?? '').trim();
+        if (clean.length < 10) {
+          return { ok: false, error: 'Lý do từ chối cần tối thiểu 10 ký tự.' };
+        }
+        // Keep target.avatar untouched so the previous avatar stays active.
+        const updatedTarget: User = {
+          ...target,
+          avatarStatus: 'REJECTED',
+          avatarRejectReason: clean,
+        };
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.id === userId ? updatedTarget : u)),
+          notifications: [
+            {
+              id: `N${Date.now()}`,
+              userId,
+              text: `Yêu cầu đổi ảnh đại diện bị từ chối: ${clean}. Hệ thống vẫn giữ ảnh đại diện trước đó của bạn.`,
+              createdAt: nowIso,
+              read: false,
+              target: 'account',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Từ chối đổi ảnh đại diện',
+              target: target.name,
+              reason: clean,
+            },
+            ...prev.logs,
+          ],
+        }));
+        if (meUser?.id === userId) setMeUser(updatedTarget);
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.post(`/staff/accounts/${userId}/avatar-review`, {
+          decision,
+          ...(decision === 'REJECT' ? { reason: reason?.trim() } : {}),
+        });
+      });
+    },
+
+    createCatalogOption: async (kind, rawName) => {
+      const name = cleanCatalogName(rawName);
+      if (!name || name.length > 50) {
+        return { ok: false, error: 'Tên cột/thể loại phải từ 1 đến 50 ký tự.' };
+      }
+      if (APP_MODE === 'demo') {
+        const key = normalizeCatalogKey(name);
+        if (!key) return { ok: false, error: 'Tên cột/thể loại không hợp lệ.' };
+        const list = kind === 'COLUMN' ? state.columns : state.genres;
+        const dup = list.find(
+          (o) => (o.normalizedKey || normalizeCatalogKey(o.name)) === key
+        );
+        if (dup) {
+          return {
+            ok: false,
+            error:
+              kind === 'COLUMN'
+                ? `Cột "${dup.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+                : `Thể loại "${dup.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`,
+          };
+        }
+        const created: CatalogOption = {
+          id: buildCatalogOptionId(kind, key),
+          kind,
+          name,
+          normalizedKey: key,
+        };
+        const nextList = [...list, created].sort((a, b) =>
+          a.name.localeCompare(b.name, 'vi')
+        );
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          ...(kind === 'COLUMN' ? { columns: nextList } : { genres: nextList }),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: kind === 'COLUMN' ? 'Tạo cột sách' : 'Tạo thể loại sách',
+              target: name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.post('/staff/catalog/options', { kind, name });
+      });
+    },
+
+    updateCatalogOption: async (id, kind, rawName) => {
+      const name = cleanCatalogName(rawName);
+      if (!name || name.length > 50) {
+        return { ok: false, error: 'Tên cột/thể loại phải từ 1 đến 50 ký tự.' };
+      }
+      if (APP_MODE === 'demo') {
+        const key = normalizeCatalogKey(name);
+        if (!key) return { ok: false, error: 'Tên cột/thể loại không hợp lệ.' };
+        const list = kind === 'COLUMN' ? state.columns : state.genres;
+        const target = list.find((o) => o.id === id);
+        if (!target) return { ok: false, error: 'Không tìm thấy mục cần sửa.' };
+        const dup = list.find(
+          (o) =>
+            o.id !== id &&
+            (o.normalizedKey || normalizeCatalogKey(o.name)) === key
+        );
+        if (dup) {
+          return {
+            ok: false,
+            error:
+              kind === 'COLUMN'
+                ? `Cột "${dup.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+                : `Thể loại "${dup.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`,
+          };
+        }
+        const oldKey = target.normalizedKey || normalizeCatalogKey(target.name);
+        const nextList = list
+          .map((o) =>
+            o.id === id ? { ...o, name, normalizedKey: key } : o
+          )
+          .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+        const nextBooks = state.books.map((b) => {
+          const val = kind === 'COLUMN' ? b.column : b.type;
+          if (normalizeCatalogKey(val) !== oldKey) return b;
+          return kind === 'COLUMN'
+            ? { ...b, column: name }
+            : { ...b, type: name };
+        });
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          books: nextBooks,
+          ...(kind === 'COLUMN' ? { columns: nextList } : { genres: nextList }),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: kind === 'COLUMN' ? 'Sửa cột sách' : 'Sửa thể loại sách',
+              target: `${target.name} → ${name}`,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.patch(`/staff/catalog/options/${id}`, { name });
+      });
+    },
+
+    deleteCatalogOption: async (id, kind) => {
+      if (APP_MODE === 'demo') {
+        const list = kind === 'COLUMN' ? state.columns : state.genres;
+        const target = list.find((o) => o.id === id);
+        if (!target) return { ok: false, error: 'Không tìm thấy mục cần xóa.' };
+        const targetKey = target.normalizedKey || normalizeCatalogKey(target.name);
+        const bookCount = state.books.filter((b) =>
+          normalizeCatalogKey(kind === 'COLUMN' ? b.column : b.type) === targetKey
+        ).length;
+        if (bookCount > 0) {
+          return {
+            ok: false,
+            error: `Không thể xóa "${target.name}" vì đang có ${bookCount} đầu sách sử dụng. Hãy sửa tên hoặc chuyển sách trước.`,
+          };
+        }
+        const nextList = list.filter((o) => o.id !== id);
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          ...(kind === 'COLUMN' ? { columns: nextList } : { genres: nextList }),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: kind === 'COLUMN' ? 'Xóa cột sách' : 'Xóa thể loại sách',
+              target: target.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.delete(`/staff/catalog/options/${id}`);
+      });
+    },
+
+    deduplicateCatalogOptions: async () => {
+      if (APP_MODE === 'demo') {
+        const colSync = deduplicateDemoOptions(state.columns, 'COLUMN', state.books);
+        const genSync = deduplicateDemoOptions(state.genres, 'GENRE', state.books);
+        const nextBooks = state.books.map((b) => {
+          const ck = normalizeCatalogKey(b.column);
+          const gk = normalizeCatalogKey(b.type);
+          return {
+            ...b,
+            column: (ck && colSync.canonicalMap.get(ck)) || b.column,
+            type: (gk && genSync.canonicalMap.get(gk)) || b.type,
+          };
+        });
+        const removedCount = colSync.removedCount + genSync.removedCount;
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          books: nextBooks,
+          columns: colSync.options,
+          genres: genSync.options,
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Gộp trùng lặp cột & thể loại',
+              target: `Đã xóa ${removedCount} mục trùng`,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true, removedCount };
+      }
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
+        const res = await api.post<{
+          data: { removedColumns: number; removedGenres: number; updatedBooks: number };
+        }>('/staff/catalog/options/deduplicate');
+        await loadForUser(meUser);
+        return {
+          ok: true,
+          removedCount: res.data.removedColumns + res.data.removedGenres,
+        };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
+    },
       try {
         if (APP_MODE === 'demo') {
           await exportAccountsExcelDemo(
@@ -908,10 +1532,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             state.books,
             (bookId) => openMap.get(bookId) ?? 0
           );
+          const colSync = deduplicateDemoOptions(state.columns, 'COLUMN', books);
+          const genSync = deduplicateDemoOptions(state.genres, 'GENRE', books);
+          const normalizedBooks = books.map((b) => {
+            const ck = normalizeCatalogKey(b.column);
+            const gk = normalizeCatalogKey(b.type);
+            return {
+              ...b,
+              column: (ck && colSync.canonicalMap.get(ck)) || b.column,
+              type: (gk && genSync.canonicalMap.get(gk)) || b.type,
+            };
+          });
           const nowIso = `${state.today}T10:00:00`;
           setState((prev) => ({
             ...prev,
-            books,
+            books: normalizedBooks,
+            columns: colSync.options,
+            genres: genSync.options,
             logs: [
               {
                 id: `L${Date.now()}`,
@@ -1054,12 +1691,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }));
         return { ok: true };
       }
-      return runMutation(async () => {
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
         await api.patch('/me/password', {
           currentPassword: oldPw,
           newPassword: newPw,
         });
-      });
+        const meRes = await api.get<{ data: BackendUserDto }>('/auth/me');
+        const updatedUser = mapUser(meRes.data);
+        setMeUser(updatedUser);
+        await loadForUser(updatedUser);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
     },
 
     adminSetPassword: async (userId, newPw) => {
@@ -1443,16 +2093,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           (x) => x.code.trim().toLowerCase() === b.code.trim().toLowerCase()
         );
         if (dup) return { ok: false, error: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.' };
+        const colRes = ensureDemoOption(state.columns, 'COLUMN', b.column);
+        const genRes = ensureDemoOption(state.genres, 'GENRE', b.type);
         const nextBook: Book = {
           id: `B${Date.now()}`,
           code: b.code.trim(),
-          column: b.column.trim(),
+          column: colRes.canonicalName,
           title: b.title.trim(),
-          type: b.type.trim(),
+          type: genRes.canonicalName,
           total: b.total,
           note: b.note.trim(),
         };
-        setState((prev) => ({ ...prev, books: [nextBook, ...prev.books] }));
+        setState((prev) => ({
+          ...prev,
+          books: [nextBook, ...prev.books],
+          columns: colRes.nextList,
+          genres: genRes.nextList,
+        }));
         return { ok: true };
       }
       return runMutation(async () => {
@@ -1477,16 +2134,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (b.total < open) {
           return { ok: false, error: `Số lượng không được nhỏ hơn số giao dịch mở (${open}).` };
         }
+        const colRes = ensureDemoOption(state.columns, 'COLUMN', b.column);
+        const genRes = ensureDemoOption(state.genres, 'GENRE', b.type);
         setState((prev) => ({
           ...prev,
+          columns: colRes.nextList,
+          genres: genRes.nextList,
           books: prev.books.map((x) =>
             x.id === id
               ? {
                   ...x,
                   code: b.code.trim(),
-                  column: b.column.trim(),
+                  column: colRes.canonicalName,
                   title: b.title.trim(),
-                  type: b.type.trim(),
+                  type: genRes.canonicalName,
                   total: b.total,
                   note: b.note.trim(),
                 }
@@ -1535,6 +2196,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         let updatedCount = 0;
         let skippedCount = 0;
 
+        let nextColumns = state.columns;
+        let nextGenres = state.genres;
+        let canonicalCol: string | undefined;
+        let canonicalType: string | undefined;
+        if (patch.column !== undefined) {
+          const res = ensureDemoOption(nextColumns, 'COLUMN', patch.column);
+          canonicalCol = res.canonicalName;
+          nextColumns = res.nextList;
+        }
+        if (patch.type !== undefined) {
+          const res = ensureDemoOption(nextGenres, 'GENRE', patch.type);
+          canonicalType = res.canonicalName;
+          nextGenres = res.nextList;
+        }
+
         const nextBooks = state.books.map((b) => {
           if (!idSet.has(b.id)) return b;
           const open = openMap.get(b.id) ?? 0;
@@ -1545,8 +2221,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           updatedCount++;
           return {
             ...b,
-            ...(patch.column !== undefined ? { column: patch.column.trim() } : {}),
-            ...(patch.type !== undefined ? { type: patch.type.trim() } : {}),
+            ...(canonicalCol !== undefined ? { column: canonicalCol } : {}),
+            ...(canonicalType !== undefined ? { type: canonicalType } : {}),
             ...(patch.total !== undefined ? { total: patch.total } : {}),
             ...(patch.note !== undefined ? { note: patch.note.trim() } : {}),
           };
@@ -1556,6 +2232,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setState((prev) => ({
           ...prev,
           books: nextBooks,
+          columns: nextColumns,
+          genres: nextGenres,
           logs: [
             {
               id: `L${Date.now()}`,
@@ -1734,7 +2412,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           username: cleanUsername,
           phone: u.phone.trim(),
           cccd: u.cccd.trim(),
-          password: 'tam1234',
+          password: 'tam12345',
           role: u.role,
           avatar: null,
           status: 'Đã duyệt',
@@ -1765,7 +2443,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           username: cleanUsername,
           phone: u.phone,
           cccd: u.cccd,
-          password: 'tam1234',
+          password: 'tam12345',
           role: u.role,
         });
       });
@@ -1812,7 +2490,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ...prev,
           users: prev.users.map((u) =>
             u.id === userId
-              ? { ...u, password: 'tam1234', mustChangePassword: true }
+              ? {
+                  ...u,
+                  password: 'tam12345',
+                  mustChangePassword: true,
+                  loginFailures: 0,
+                  loginLockedUntil: null,
+                  passwordChangeFailures: 0,
+                  passwordChangeLockedUntil: null,
+                }
               : u
           ),
           logs: [
@@ -1830,7 +2516,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return { ok: true };
       }
       return runMutation(async () => {
-        await api.patch(`/admin/users/${userId}`, { resetPassword: 'tam1234' });
+        await api.patch(`/admin/users/${userId}`, { resetPassword: 'tam12345' });
       });
     },
   };

@@ -2,14 +2,32 @@ import { Request, Response, NextFunction } from 'express';
 import { accountsService } from './accounts.service.js';
 import { AccountStatus, Role } from './user.model.js';
 
+const VALID_ACCOUNT_STATUSES = new Set<AccountStatus>([
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+]);
+
+function parseAccountStatusQuery(raw: unknown): AccountStatus | undefined {
+  if (typeof raw !== 'string') return undefined;
+  return VALID_ACCOUNT_STATUSES.has(raw as AccountStatus)
+    ? (raw as AccountStatus)
+    : undefined;
+}
+
 export const accountsController = {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const status = req.query.status as AccountStatus | undefined;
-      const limit = Math.min(Number(req.query.limit) || 50, 500);
+      const status = parseAccountStatusQuery(req.query.status);
+      const limit = Math.max(1, Math.min(Number(req.query.limit) || 50, 500));
       const cursor =
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
-      const result = await accountsService.listForReview(status, limit, cursor);
+      const result = await accountsService.listForReview(
+        status,
+        limit,
+        cursor,
+        req.user!.role as Role
+      );
       res.json(result);
     } catch (err) {
       next(err);
@@ -20,6 +38,26 @@ export const accountsController = {
     try {
       const { decision, reason } = req.body;
       const user = await accountsService.reviewAccount(
+        String(req.params.id),
+        decision,
+        reason,
+        req.user!.userId,
+        req.user!.role as Role
+      );
+      res.json({ data: user });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async reviewAvatar(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const { decision, reason } = req.body;
+      const user = await accountsService.reviewAvatarChange(
         String(req.params.id),
         decision,
         reason,
@@ -58,7 +96,7 @@ export const accountsController = {
     next: NextFunction
   ): Promise<void> {
     try {
-      const status = req.query.status as AccountStatus | undefined;
+      const status = parseAccountStatusQuery(req.query.status);
       const template = req.query.template === 'true';
       const buffer = await accountsService.exportAccountsExcel({
         status,

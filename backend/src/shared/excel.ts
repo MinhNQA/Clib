@@ -60,6 +60,13 @@ export function cellToString(value: ExcelJS.CellValue): string {
   return String(value).trim();
 }
 
+export function escapeExcelFormula(value: unknown): unknown {
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
 /**
  * Build a styled `.xlsx` buffer from column definitions and row objects.
  */
@@ -92,7 +99,14 @@ export async function buildWorkbookBuffer(
   });
 
   if (rows.length > 0) {
-    sheet.addRows(rows);
+    const safeRows = rows.map((row) => {
+      const safe: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(row)) {
+        safe[k] = escapeExcelFormula(v);
+      }
+      return safe;
+    });
+    sheet.addRows(safeRows);
   }
 
   columns.forEach((col, index) => {

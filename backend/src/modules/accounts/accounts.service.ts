@@ -1,7 +1,8 @@
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { UserModel, Role, AccountStatus, BorrowerRole } from './user.model.js';
-import { Errors } from '../../shared/errors.js';
+import { LoanModel, OPEN_LOAN_STATUSES } from '../loans/loan.model.js';
+import { assertValidObjectId, Errors } from '../../shared/errors.js';
 import { hashCccd, USERNAME_REGEX } from '../auth/auth.service.js';
 import { auditService } from '../audit/audit.service.js';
 import { AuditEventModel } from '../audit/audit.model.js';
@@ -96,21 +97,40 @@ function hasHeader(headers: string[], aliases: string[]): boolean {
   return aliases.some((a) => headers.includes(a));
 }
 
+const PRIVATE_USER_PROJECTION =
+  '-passwordHash -cccdHash -sessionVersion -passwordChangeFailures -passwordChangeLockedUntil -loginFailures -loginLockedUntil';
+
 function sanitize(user: any) {
   const obj = user.toObject ? user.toObject() : { ...user };
   delete obj.passwordHash;
   delete obj.cccdHash;
+  delete obj.sessionVersion;
+  delete obj.passwordChangeFailures;
+  delete obj.passwordChangeLockedUntil;
+  delete obj.loginFailures;
+  delete obj.loginLockedUntil;
   return obj;
 }
 
 export const accountsService = {
-  async listForReview(status?: AccountStatus, limit = 50, cursor?: string) {
+  async listForReview(
+    status?: AccountStatus,
+    limit = 50,
+    cursor?: string,
+    actorRole?: Role
+  ) {
     const query: Record<string, unknown> = {};
+    if (actorRole === 'TT' || actorRole === 'PHT') {
+      query.role = { $in: BORROWER_ROLES };
+    }
     if (status) query.status = status;
-    if (cursor) query._id = { $lt: cursor };
+    if (cursor) {
+      assertValidObjectId(cursor, 'cursor');
+      query._id = { $lt: cursor };
+    }
 
     const items = await UserModel.find(query)
-      .select('-passwordHash -cccdHash')
+      .select(PRIVATE_USER_PROJECTION)
       .sort({ createdAt: -1, _id: -1 })
       .limit(limit + 1)
       .lean();
@@ -128,15 +148,27 @@ export const accountsService = {
     actorId: string,
     actorRole: Role
   ) {
-    if (decision === 'REJECT' && (!reason || !reason.trim())) {
-      throw Errors.validation('Rejection reason is required');
+    assertValidObjectId(targetUserId, 'userId');
+    const cleanReason = reason?.trim();
+    if (decision === 'REJECT' && (!cleanReason || cleanReason.length < 10)) {
+      throw Errors.validation('Lý do từ chối cần tối thiểu 10 ký tự');
     }
 
     const user = await UserModel.findById(targetUserId);
     if (!user) throw Errors.notFound('User');
 
+    if (!BORROWER_ROLES.includes(user.role as BorrowerRole)) {
+      throw Errors.forbidden('Chỉ được duyệt tài khoản người mượn.');
+    }
+    if (user.status !== 'PENDING') {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Chỉ tài khoản ở trạng thái chờ duyệt mới có thể xét duyệt.'
+      );
+    }
+
     user.status = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
-    user.rejectReason = decision === 'REJECT' ? reason!.trim() : undefined;
+    user.rejectReason = decision === 'REJECT' ? cleanReason : undefined;
     await user.save();
 
     await auditService.log({
@@ -145,7 +177,7 @@ export const accountsService = {
       action: decision === 'APPROVE' ? 'ACCOUNT_APPROVED' : 'ACCOUNT_REJECTED',
       targetType: 'User',
       targetId: targetUserId,
-      reason: decision === 'REJECT' ? reason!.trim() : undefined,
+      reason: decision === 'REJECT' ? cleanReason : undefined,
     });
 
     await notificationService.notify(
@@ -153,7 +185,84 @@ export const accountsService = {
       decision === 'APPROVE' ? 'ACCOUNT_APPROVED' : 'ACCOUNT_REJECTED',
       decision === 'APPROVE'
         ? 'Tài khoản của bạn đã được phê duyệt.'
-        : `Tài khoản của bạn bị từ chối: ${reason!.trim()}`,
+        : `Tài khoản của bạn bị từ chối: ${cleanReason}`,
+      'account'
+    );
+
+    return sanitize(user);
+  },
+
+  async reviewAvatarChange(
+    targetUserId: string,
+    decision: 'APPROVE' | 'REJECT',
+    reason: string | undefined,
+    actorId: string,
+    actorRole: Role
+  ) {
+    assertValidObjectId(targetUserId, 'userId');
+    const user = await UserModel.findById(targetUserId);
+    if (!user) throw Errors.notFound('User');
+
+    if (
+      !BORROWER_ROLES.includes(user.role as BorrowerRole) ||
+      !user.pendingAvatarRef ||
+      (user.avatarStatus !== 'PENDING' && user.avatarStatus !== 'REJECTED')
+    ) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Không có yêu cầu đổi ảnh đại diện hợp lệ để xử lý.'
+      );
+    }
+
+    if (decision === 'APPROVE') {
+      user.avatarRef = user.pendingAvatarRef;
+      user.pendingAvatarRef = null;
+      user.avatarStatus = 'APPROVED';
+      user.avatarRejectReason = undefined;
+      await user.save();
+
+      await auditService.log({
+        actorId,
+        actorRole,
+        action: 'AVATAR_CHANGE_APPROVED',
+        targetType: 'User',
+        targetId: targetUserId,
+      });
+
+      await notificationService.notify(
+        targetUserId,
+        'AVATAR_CHANGE_APPROVED',
+        'Yêu cầu đổi ảnh đại diện của bạn đã được Thủ thư phê duyệt.',
+        'account'
+      );
+
+      return sanitize(user);
+    }
+
+    const cleanReason = reason?.trim();
+    if (!cleanReason || cleanReason.length < 10) {
+      throw Errors.validation('Lý do từ chối cần tối thiểu 10 ký tự');
+    }
+
+    // Keep user.avatarRef untouched so the previous avatar remains active.
+    // Keep user.pendingAvatarRef so the librarian can inspect, re-accept, or re-reject later.
+    user.avatarStatus = 'REJECTED';
+    user.avatarRejectReason = cleanReason;
+    await user.save();
+
+    await auditService.log({
+      actorId,
+      actorRole,
+      action: 'AVATAR_CHANGE_REJECTED',
+      targetType: 'User',
+      targetId: targetUserId,
+      reason: cleanReason,
+    });
+
+    await notificationService.notify(
+      targetUserId,
+      'AVATAR_CHANGE_REJECTED',
+      `Yêu cầu đổi ảnh đại diện bị từ chối: ${cleanReason}. Hệ thống vẫn giữ ảnh đại diện trước đó của bạn.`,
       'account'
     );
 
@@ -302,7 +411,7 @@ export const accountsService = {
     }
 
     const users = await UserModel.find(query)
-      .select('-passwordHash -cccdHash')
+      .select(PRIVATE_USER_PROJECTION)
       .sort({ createdAt: -1, _id: -1 })
       .lean();
 
@@ -652,18 +761,75 @@ export const accountsService = {
     },
     actorId: string
   ) {
+    assertValidObjectId(targetUserId, 'userId');
     const user = await UserModel.findById(targetUserId);
     if (!user) throw Errors.notFound('User');
 
+    if (targetUserId === actorId && updates.isLocked === true) {
+      throw Errors.conflict(
+        'CANNOT_SELF_LOCK',
+        'Không thể tự khóa tài khoản của chính mình.'
+      );
+    }
+
+    if (
+      targetUserId === actorId &&
+      updates.role !== undefined &&
+      updates.role !== user.role
+    ) {
+      throw Errors.conflict(
+        'CANNOT_SELF_CHANGE_ROLE',
+        'Không thể tự đổi vai trò của chính mình.'
+      );
+    }
+
+    if (updates.isLocked === true) {
+      const openLoans = await LoanModel.countDocuments({
+        borrowerId: user._id,
+        status: { $in: OPEN_LOAN_STATUSES },
+      });
+      if (openLoans > 0) {
+        throw Errors.conflict(
+          'USER_HAS_OPEN_LOANS',
+          'Không thể khóa tài khoản khi còn giao dịch mượn/trả đang mở.'
+        );
+      }
+    }
+
+    let revokeSessions = false;
+
     if (updates.role !== undefined) {
       user.role = updates.role;
+      revokeSessions = true;
     }
     if (updates.isLocked !== undefined) {
       user.isLocked = updates.isLocked;
+      if (updates.isLocked) {
+        revokeSessions = true;
+      } else {
+        user.loginFailures = 0;
+        user.loginLockedUntil = null;
+      }
     }
     if (updates.resetPassword) {
+      if (
+        updates.resetPassword.length < 8 ||
+        !/[A-Za-z]/.test(updates.resetPassword) ||
+        !/\d/.test(updates.resetPassword)
+      ) {
+        throw Errors.validation('Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)');
+      }
       user.passwordHash = await bcrypt.hash(updates.resetPassword, 10);
       user.mustChangePassword = true;
+      user.loginFailures = 0;
+      user.loginLockedUntil = null;
+      user.passwordChangeFailures = 0;
+      user.passwordChangeLockedUntil = null;
+      revokeSessions = true;
+    }
+
+    if (revokeSessions) {
+      user.sessionVersion = (user.sessionVersion ?? 0) + 1;
     }
 
     await user.save();

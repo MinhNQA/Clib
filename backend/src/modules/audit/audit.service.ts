@@ -1,5 +1,6 @@
 import { AuditEventModel } from './audit.model.js';
 import { Role } from '../accounts/user.model.js';
+import { assertValidObjectId } from '../../shared/errors.js';
 
 export interface LogAuditInput {
   actorId: string | null;
@@ -28,6 +29,7 @@ export const auditService = {
   async list(limit = 50, cursor?: string) {
     const query: Record<string, unknown> = {};
     if (cursor) {
+      assertValidObjectId(cursor, 'cursor');
       query._id = { $lt: cursor };
     }
     const items = await AuditEventModel.find(query)

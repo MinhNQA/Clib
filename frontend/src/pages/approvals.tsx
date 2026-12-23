@@ -7,7 +7,7 @@ import { Badge, Button, Dialog, Empty, PAGE_SIZE, PageHeader, Pager, ReasonInput
 import { ExcelImportDialog } from '../components/ExcelImportDialog';
 import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
-import { normalize } from '../lib/text';
+import { maskCCCD, normalize } from '../lib/text';
 import { validateReason } from '../lib/validation';
 import { borrowBlockReason, loanStatusBadge } from './borrower';
 
@@ -244,34 +244,48 @@ export function ApprovalsPage() {
   );
 }
 
-// ---------- Thành viên (SCR-23 chỉ xem / SCR-31 Phó hiệu trưởng duyệt) ----------
+// ---------- Thành viên (SCR-23 chỉ xem & duyệt đổi ảnh / SCR-31 Phó hiệu trưởng duyệt) ----------
 export function MembersPage({
   canApprove,
   canBorrowForMember = false,
+  canReviewAvatar = false,
 }: {
   canApprove: boolean;
   canBorrowForMember?: boolean;
+  canReviewAvatar?: boolean;
 }) {
   const {
     state,
     approveAccount,
     rejectAccount,
     bulkRejectAccounts,
+    reviewAvatarChange,
     exportAccountsExcel,
     importAccountsExcel,
     createLoanForBorrower,
   } = useStore();
   const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const rawMemberTab = params.get('tab');
+  const ttTab: 'all' | 'avatar' =
+    canReviewAvatar && rawMemberTab === 'avatar' ? 'avatar' : 'all';
+  const setTtTab = (t: 'all' | 'avatar') => {
+    setParams(t === 'all' ? {} : { tab: t });
+    setPage(1);
+  };
+
   const [tab, setTab] = useState<'Chờ duyệt' | 'Đã duyệt' | 'Bị từ chối' | 'all'>(canApprove ? 'Chờ duyệt' : 'all');
+  const [avatarFilter, setAvatarFilter] = useState<'ALL' | 'PENDING' | 'REJECTED'>('ALL');
   const [q, setQ] = useState('');
   const [role, setRole] = useState('');
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
   const [pick, setPick] = useState<User | null>(null);
-  const [zoom, setZoom] = useState(false);
-  const [mode, setMode] = useState<'view' | 'reject'>('view');
+  const [zoomSrc, setZoomSrc] = useState<string | null>(null);
+  const [mode, setMode] = useState<'view' | 'reject' | 'avatar-reject'>('view');
   const [reason, setReason] = useState('');
   const [confirmApprove, setConfirmApprove] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkReason, setBulkReason] = useState('');
@@ -283,11 +297,24 @@ export function MembersPage({
   const [borrowBusyId, setBorrowBusyId] = useState<string | null>(null);
 
   const members = state.users.filter((u) => u.role !== 'AD' && u.role !== 'PHT' && u.role !== 'TT');
-  const rows = members.filter((u) => {
+  const avatarRequests = members.filter(
+    (u) =>
+      Boolean(u.pendingAvatar) &&
+      (u.avatarStatus === 'PENDING' || u.avatarStatus === 'REJECTED')
+  );
+  const pendingAvatarCount = avatarRequests.filter(
+    (u) => u.avatarStatus === 'PENDING'
+  ).length;
+  const isAvatarTab = canReviewAvatar && ttTab === 'avatar';
+
+  const rows = (isAvatarTab ? avatarRequests : members).filter((u) => {
+    if (isAvatarTab && avatarFilter !== 'ALL' && u.avatarStatus !== avatarFilter) {
+      return false;
+    }
     if (canApprove && tab !== 'all') {
       if (u.status !== tab) return false;
     }
-    if (!canApprove && status && u.status !== status) return false;
+    if (!canApprove && !isAvatarTab && status && u.status !== status) return false;
     if (role && u.role !== role) return false;
     if (q) {
       const nq = normalize(q);
@@ -312,8 +339,42 @@ export function MembersPage({
       return next;
     });
 
-  const maskCCCD = (c: string) => (c ? `•••••••${c.slice(-4)}` : '— (đã mã hóa)');
   const borrowCount = (u: User) => userOpenLoans(state, u.id).length;
+
+  const doApproveAvatar = async () => {
+    if (!pick) return;
+    setAvatarBusy(true);
+    const r = await reviewAvatarChange(pick.id, 'APPROVE');
+    setAvatarBusy(false);
+    toast(
+      r.ok ? 'Đã chấp nhận ảnh đại diện mới' : r.error ?? 'Lỗi',
+      r.ok ? 'ok' : 'error'
+    );
+    if (r.ok) {
+      setPick(null);
+      setMode('view');
+    }
+  };
+
+  const doRejectAvatar = async () => {
+    if (!pick) return;
+    const err = validateReason(reason);
+    if (err) return toast(err, 'error');
+    setAvatarBusy(true);
+    const r = await reviewAvatarChange(pick.id, 'REJECT', reason);
+    setAvatarBusy(false);
+    toast(
+      r.ok
+        ? 'Đã từ chối ảnh mới — hệ thống giữ nguyên ảnh đại diện trước đó'
+        : r.error ?? 'Lỗi',
+      r.ok ? 'ok' : 'error'
+    );
+    if (r.ok) {
+      setPick(null);
+      setReason('');
+      setMode('view');
+    }
+  };
 
   const doApprove = async () => {
     if (!pick) return;
@@ -420,18 +481,44 @@ export function MembersPage({
           ]}
         />
       )}
+      {canReviewAvatar && (
+        <Tabs<'all' | 'avatar'>
+          value={ttTab}
+          onChange={setTtTab}
+          items={[
+            { key: 'all', label: 'Tất cả thành viên', count: members.length },
+            {
+              key: 'avatar',
+              label: 'Duyệt đổi ảnh đại diện',
+              count: pendingAvatarCount,
+            },
+          ]}
+        />
+      )}
       <div className="card toolbar">
         <input className="search" placeholder="Tìm theo họ tên, tên đăng nhập, SĐT…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
         <select value={role} onChange={(e) => { setRole(e.target.value); setPage(1); }}>
           <option value="">Vai trò: Tất cả</option>
           {BORROWER_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
         </select>
-        {!canApprove && (
+        {isAvatarTab ? (
+          <select
+            value={avatarFilter}
+            onChange={(e) => {
+              setAvatarFilter(e.target.value as 'ALL' | 'PENDING' | 'REJECTED');
+              setPage(1);
+            }}
+          >
+            <option value="ALL">Yêu cầu ảnh: Tất cả</option>
+            <option value="PENDING">Chờ duyệt ảnh</option>
+            <option value="REJECTED">Đã từ chối ảnh</option>
+          </select>
+        ) : !canApprove ? (
           <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
             <option value="">Trạng thái: Tất cả</option>
             <option>Chờ duyệt</option><option>Đã duyệt</option><option>Bị từ chối</option><option>Bị khóa</option>
           </select>
-        )}
+        ) : null}
       </div>
       <div className="card">
         {rows.length === 0 ? <Empty title="Không có thành viên nào" /> : (
@@ -453,8 +540,19 @@ export function MembersPage({
                     </th>
                   )}
                   <th>Họ tên</th><th>Vai trò</th><th>Lớp/Khoa</th><th>SĐT</th>
-                  <th>Trạng thái</th><th>Ngày đăng ký</th>
-                  {!canApprove && <th className="num">Số sách đang mượn</th>}
+                  {isAvatarTab ? (
+                    <>
+                      <th>Ảnh hiện tại</th>
+                      <th>Ảnh mới</th>
+                      <th>Trạng thái ảnh</th>
+                    </>
+                  ) : (
+                    <>
+                      <th>Trạng thái</th>
+                      <th>Ngày đăng ký</th>
+                      {!canApprove && <th className="num">Số sách đang mượn</th>}
+                    </>
+                  )}
                   <th>Thao tác</th>
                 </tr>
               </thead>
@@ -479,11 +577,29 @@ export function MembersPage({
                     <td><Badge>{ROLE_LABEL[u.role]}</Badge></td>
                     <td>{u.role === 'HSSV' ? u.className : u.dept}</td>
                     <td>{u.phone}</td>
-                    <td><Badge>{u.status}</Badge></td>
-                    <td>{fmtDate(u.createdAt.slice(0, 10))}</td>
-                    {!canApprove && <td className="num">{borrowCount(u)}</td>}
+                    {isAvatarTab ? (
+                      <>
+                        <td>
+                          {u.avatar ? <img className="thumb" src={u.avatar} alt="Ảnh cũ" /> : <span className="muted">Chưa có</span>}
+                        </td>
+                        <td>
+                          {u.pendingAvatar ? <img className="thumb" src={u.pendingAvatar} alt="Ảnh mới" /> : '—'}
+                        </td>
+                        <td>
+                          <Badge>
+                            {u.avatarStatus === 'PENDING' ? 'Chờ duyệt ảnh' : 'Đã từ chối ảnh'}
+                          </Badge>
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td><Badge>{u.status}</Badge></td>
+                        <td>{fmtDate(u.createdAt.slice(0, 10))}</td>
+                        {!canApprove && <td className="num">{borrowCount(u)}</td>}
+                      </>
+                    )}
                     <td className="actions" onClick={(e) => e.stopPropagation()}>
-                      {canBorrowForMember && (
+                      {!isAvatarTab && canBorrowForMember && (
                         <>
                           <Button
                             className="btn-sm"
@@ -503,7 +619,7 @@ export function MembersPage({
                         </>
                       )}
                       <Button
-                        variant="outline"
+                        variant={isAvatarTab ? 'primary' : 'outline'}
                         className="btn-sm"
                         onClick={() => {
                           setPick(u);
@@ -511,7 +627,7 @@ export function MembersPage({
                           setReason('');
                         }}
                       >
-                        👁 Xem hồ sơ
+                        {isAvatarTab ? '👁 Duyệt ảnh' : '👁 Xem hồ sơ'}
                       </Button>
                     </td>
                   </tr>
@@ -525,9 +641,22 @@ export function MembersPage({
 
       <Dialog
         open={!!pick}
-        title="Chi tiết hồ sơ"
-        onClose={() => setPick(null)}
-        footer={pick && canApprove && pick.status === 'Chờ duyệt' ? (
+        title={mode === 'avatar-reject' ? 'Từ chối ảnh đại diện mới' : 'Chi tiết hồ sơ'}
+        onClose={() => {
+          if (!avatarBusy) setPick(null);
+        }}
+        footer={pick && mode === 'avatar-reject' ? (
+          <>
+            <Button variant="outline" disabled={avatarBusy} onClick={() => setMode('view')}>Quay lại</Button>
+            <Button
+              variant="danger"
+              disabled={avatarBusy || !!validateReason(reason)}
+              onClick={doRejectAvatar}
+            >
+              {avatarBusy ? 'Đang xử lý…' : 'Gửi từ chối ảnh'}
+            </Button>
+          </>
+        ) : pick && canApprove && pick.status === 'Chờ duyệt' ? (
           mode === 'reject' ? (
             <>
               <Button variant="outline" onClick={() => setMode('view')}>Quay lại</Button>
@@ -541,8 +670,28 @@ export function MembersPage({
           )
         ) : (
           <>
+            {canReviewAvatar &&
+              pick?.pendingAvatar &&
+              (pick.avatarStatus === 'PENDING' || pick.avatarStatus === 'REJECTED') && (
+                <>
+                  <Button
+                    variant="outline"
+                    disabled={avatarBusy}
+                    onClick={() => {
+                      setMode('avatar-reject');
+                      setReason(pick.avatarRejectReason ?? '');
+                    }}
+                  >
+                    ✕ Từ chối ảnh
+                  </Button>
+                  <Button disabled={avatarBusy} onClick={doApproveAvatar}>
+                    {avatarBusy ? 'Đang xử lý…' : '✓ Chấp nhận ảnh mới'}
+                  </Button>
+                </>
+              )}
             {!canApprove && canBorrowForMember && pick?.status === 'Đã duyệt' && (
               <Button
+                variant="outline"
                 onClick={() => {
                   const target = pick;
                   setPick(null);
@@ -553,7 +702,7 @@ export function MembersPage({
                 📖 Mượn sách
               </Button>
             )}
-            <Button variant="outline" onClick={() => setPick(null)}>Đóng</Button>
+            <Button variant="outline" disabled={avatarBusy} onClick={() => setPick(null)}>Đóng</Button>
           </>
         )}
       >
@@ -561,7 +710,7 @@ export function MembersPage({
           <>
             <div className="avatar-pick">
               {pick.avatar ? (
-                <button className="link" onClick={() => setZoom(true)} aria-label="Phóng to ảnh">
+                <button className="link" onClick={() => setZoomSrc(pick.avatar)} aria-label="Phóng to ảnh">
                   <img src={pick.avatar} alt={`Ảnh của ${pick.name}`} />
                 </button>
               ) : <span className="thumb" style={{ width: 72, height: 72 }} />}
@@ -570,22 +719,67 @@ export function MembersPage({
                 <div className="muted">{ROLE_LABEL[pick.role]} · <Badge>{pick.status}</Badge></div>
               </div>
             </div>
+            {canReviewAvatar &&
+              pick.pendingAvatar &&
+              (pick.avatarStatus === 'PENDING' || pick.avatarStatus === 'REJECTED') && (
+                <div className="notice" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <strong>Yêu cầu đổi ảnh đại diện</strong>
+                    <Badge>
+                      {pick.avatarStatus === 'PENDING' ? 'Chờ duyệt ảnh' : 'Đã từ chối ảnh'}
+                    </Badge>
+                  </div>
+                  <div className="grid-2">
+                    <div className="stack" style={{ gap: 4 }}>
+                      <span className="muted">Ảnh hiện tại (trước đó)</span>
+                      {pick.avatar ? (
+                        <button className="link" onClick={() => setZoomSrc(pick.avatar)} aria-label="Phóng to ảnh hiện tại">
+                          <img src={pick.avatar} alt="Ảnh hiện tại" style={{ width: 88, height: 88, borderRadius: 10, objectFit: 'cover', border: '1px solid var(--line)' }} />
+                        </button>
+                      ) : (
+                        <span className="muted">Chưa có ảnh trước đó</span>
+                      )}
+                    </div>
+                    <div className="stack" style={{ gap: 4 }}>
+                      <span className="muted">Ảnh mới đề xuất</span>
+                      <button className="link" onClick={() => setZoomSrc(pick.pendingAvatar ?? null)} aria-label="Phóng to ảnh mới">
+                        <img src={pick.pendingAvatar} alt="Ảnh mới đề xuất" style={{ width: 88, height: 88, borderRadius: 10, objectFit: 'cover', border: '1px solid var(--line)' }} />
+                      </button>
+                    </div>
+                  </div>
+                  {pick.avatarStatus === 'REJECTED' && pick.avatarRejectReason && (
+                    <div className="error-banner">
+                      Lý do từ chối hiện tại: {pick.avatarRejectReason}
+                    </div>
+                  )}
+                  <div className="hint-line">
+                    Nếu từ chối, hệ thống sẽ giữ nguyên ảnh đại diện trước đó của thành viên. Thủ thư vẫn có thể chấp nhận lại ảnh đã từ chối tại đây.
+                  </div>
+                </div>
+              )}
             <dl className="detail-grid">
               <dt>{pick.role === 'HSSV' ? 'Lớp' : 'Khoa'}</dt><dd>{pick.role === 'HSSV' ? pick.className : pick.dept}</dd>
               {pick.role === 'HSSV' && <><dt>Năm sinh</dt><dd>{pick.birthYear}</dd></>}
               <dt>Tên đăng nhập</dt><dd>{pick.username || '—'}</dd>
               <dt>SĐT</dt><dd>{pick.phone}</dd>
-              <dt>Số CCCD</dt><dd>{canApprove ? (pick.cccd || '— (đã mã hóa)') : maskCCCD(pick.cccd)}</dd>
+              <dt>Số CCCD</dt><dd>{maskCCCD(pick.cccd)}</dd>
               <dt>Ngày đăng ký</dt><dd>{fmtDate(pick.createdAt.slice(0, 10))}</dd>
               {pick.rejectReason && <><dt>Lý do từ chối</dt><dd>{pick.rejectReason}</dd></>}
             </dl>
             {mode === 'reject' && <ReasonInput value={reason} onChange={setReason} label="Lý do từ chối" />}
+            {mode === 'avatar-reject' && (
+              <ReasonInput
+                value={reason}
+                onChange={setReason}
+                label="Lý do từ chối ảnh đại diện"
+              />
+            )}
           </>
         )}
       </Dialog>
 
-      <Dialog open={zoom} title="Ảnh chân dung" onClose={() => setZoom(false)} footer={<Button variant="outline" onClick={() => setZoom(false)}>Đóng</Button>}>
-        {pick?.avatar && <img src={pick.avatar} alt="" style={{ width: '100%', borderRadius: 10 }} />}
+      <Dialog open={!!zoomSrc} title="Ảnh chân dung" onClose={() => setZoomSrc(null)} footer={<Button variant="outline" onClick={() => setZoomSrc(null)}>Đóng</Button>}>
+        {zoomSrc && <img src={zoomSrc} alt="" style={{ width: '100%', borderRadius: 10 }} />}
       </Dialog>
 
       <Dialog

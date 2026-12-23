@@ -1,6 +1,9 @@
 import type {
   AccountStatus,
+  AvatarStatus,
   Book,
+  CatalogOption,
+  CatalogOptionKind,
   Loan,
   LoanStatus,
   LogEntry,
@@ -21,10 +24,21 @@ export interface BackendUserDto {
   birthYear?: number;
   department?: string;
   avatarRef?: string | null;
+  pendingAvatarRef?: string | null;
+  avatarStatus?: AvatarStatus;
+  avatarRejectReason?: string;
   rejectReason?: string;
   consentAt: string;
   createdAt: string;
   mustChangePassword?: boolean;
+}
+
+export interface BackendCatalogOptionDto {
+  _id: string;
+  kind: CatalogOptionKind;
+  name: string;
+  normalizedKey: string;
+  bookCount?: number;
 }
 
 export interface BackendBookDto {
@@ -119,11 +133,24 @@ export function mapUser(u: BackendUserDto): User {
     birthYear: u.birthYear,
     dept: u.department,
     avatar: u.avatarRef ?? null,
+    pendingAvatar: u.pendingAvatarRef ?? null,
+    avatarStatus: u.avatarStatus ?? 'NONE',
+    avatarRejectReason: u.avatarRejectReason,
     status: u.isLocked ? 'Bị khóa' : ACCOUNT_STATUS_MAP[u.status],
     rejectReason: u.rejectReason,
     consentAt: u.consentAt,
     createdAt: u.createdAt,
     mustChangePassword: u.mustChangePassword,
+  };
+}
+
+export function mapCatalogOption(o: BackendCatalogOptionDto): CatalogOption {
+  return {
+    id: o._id,
+    kind: o.kind,
+    name: o.name,
+    normalizedKey: o.normalizedKey,
+    bookCount: o.bookCount,
   };
 }
 

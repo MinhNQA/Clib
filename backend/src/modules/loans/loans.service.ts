@@ -1,8 +1,8 @@
 import mongoose from 'mongoose';
 import { LoanModel, LoanStatus, OPEN_LOAN_STATUSES } from './loan.model.js';
 import { BookModel } from '../catalog/book.model.js';
-import { UserModel } from '../accounts/user.model.js';
-import { Errors } from '../../shared/errors.js';
+import { UserModel, Role } from '../accounts/user.model.js';
+import { assertValidObjectId, Errors } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 import { notificationService } from '../notifications/notification.service.js';
 
@@ -95,6 +95,7 @@ async function validateAndCreateLoan(
 
 export const loansService = {
   async createRequest(borrowerId: string, bookId: string) {
+    assertValidObjectId(bookId, 'bookId');
     const user = await UserModel.findById(borrowerId);
     if (!user) throw Errors.notFound('User');
     if (user.status !== 'APPROVED' || user.isLocked) {
@@ -123,6 +124,8 @@ export const loansService = {
   },
 
   async createForBorrower(staffId: string, borrowerId: string, bookId: string) {
+    assertValidObjectId(borrowerId, 'borrowerId');
+    assertValidObjectId(bookId, 'bookId');
     const user = await UserModel.findById(borrowerId);
     if (!user) throw Errors.notFound('User');
     if (
@@ -166,7 +169,10 @@ export const loansService = {
 
   async listForBorrower(borrowerId: string, limit = 50, cursor?: string) {
     const query: Record<string, unknown> = { borrowerId };
-    if (cursor) query._id = { $lt: cursor };
+    if (cursor) {
+      assertValidObjectId(cursor, 'cursor');
+      query._id = { $lt: cursor };
+    }
 
     const items = await LoanModel.find(query)
       .sort({ requestedAt: -1, _id: -1 })
@@ -182,7 +188,10 @@ export const loansService = {
   async listForStaff(status?: LoanStatus, limit = 50, cursor?: string) {
     const query: Record<string, unknown> = {};
     if (status) query.status = status;
-    if (cursor) query._id = { $lt: cursor };
+    if (cursor) {
+      assertValidObjectId(cursor, 'cursor');
+      query._id = { $lt: cursor };
+    }
 
     const items = await LoanModel.find(query)
       .sort({ requestedAt: -1, _id: -1 })
@@ -195,7 +204,8 @@ export const loansService = {
     return { data, nextCursor };
   },
 
-  async cancelPending(loanId: string, borrowerId: string) {
+  async cancelPending(loanId: string, borrowerId: string, actorRole: Role = 'HSSV') {
+    assertValidObjectId(loanId, 'loanId');
     const updated = await LoanModel.findOneAndUpdate(
       { _id: loanId, borrowerId, status: 'PENDING_BORROW' },
       { $set: { status: 'CANCELLED' }, $inc: { version: 1 } },
@@ -210,7 +220,7 @@ export const loansService = {
 
     await auditService.log({
       actorId: borrowerId,
-      actorRole: 'HSSV',
+      actorRole,
       action: 'LOAN_CANCELLED',
       targetType: 'Loan',
       targetId: loanId,
@@ -219,7 +229,8 @@ export const loansService = {
     return updated;
   },
 
-  async requestReturn(loanId: string, borrowerId: string) {
+  async requestReturn(loanId: string, borrowerId: string, actorRole: Role = 'HSSV') {
+    assertValidObjectId(loanId, 'loanId');
     const updated = await LoanModel.findOneAndUpdate(
       { _id: loanId, borrowerId, status: 'BORROWED' },
       {
@@ -237,7 +248,7 @@ export const loansService = {
 
     await auditService.log({
       actorId: borrowerId,
-      actorRole: 'HSSV',
+      actorRole,
       action: 'LOAN_RETURN_REQUESTED',
       targetType: 'Loan',
       targetId: loanId,
@@ -247,6 +258,7 @@ export const loansService = {
   },
 
   async approveBorrow(loanId: string, staffId: string) {
+    assertValidObjectId(loanId, 'loanId');
     const now = new Date();
     const dueAt = computeDueDate(now);
 
@@ -289,6 +301,7 @@ export const loansService = {
   },
 
   async rejectBorrow(loanId: string, staffId: string, reason: string) {
+    assertValidObjectId(loanId, 'loanId');
     if (!reason || !reason.trim()) {
       throw Errors.validation('Rejection reason is required');
     }
@@ -332,6 +345,7 @@ export const loansService = {
   },
 
   async approveReturn(loanId: string, staffId: string) {
+    assertValidObjectId(loanId, 'loanId');
     const updated = await LoanModel.findOneAndUpdate(
       { _id: loanId, status: 'PENDING_RETURN' },
       {
@@ -370,6 +384,7 @@ export const loansService = {
   },
 
   async rejectReturn(loanId: string, staffId: string, reason: string) {
+    assertValidObjectId(loanId, 'loanId');
     if (!reason || !reason.trim()) {
       throw Errors.validation('Return rejection reason is required');
     }

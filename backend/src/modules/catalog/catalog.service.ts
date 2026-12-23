@@ -1,7 +1,14 @@
 import mongoose from 'mongoose';
 import { BookModel, BookType } from './book.model.js';
+import {
+  CatalogOptionModel,
+  CatalogOptionKind,
+  cleanCatalogName,
+  hasVietnameseDiacritics,
+  normalizeCatalogKey,
+} from './catalog-option.model.js';
 import { LoanModel, OPEN_LOAN_STATUSES } from '../loans/loan.model.js';
-import { Errors } from '../../shared/errors.js';
+import { assertValidObjectId, Errors } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 import { Role } from '../accounts/user.model.js';
 import {
@@ -45,6 +52,38 @@ function hasBookHeader(headers: string[], aliases: string[]): boolean {
   return aliases.some((a) => headers.includes(a));
 }
 
+function pickCanonicalName(candidates: string[]): string {
+  const cleaned = candidates.map(cleanCatalogName).filter(Boolean);
+  if (cleaned.length === 0) return '';
+  const withDiacritics = cleaned.find((c) => hasVietnameseDiacritics(c));
+  return withDiacritics ?? cleaned[0];
+}
+
+async function resolveAndEnsureOption(
+  kind: CatalogOptionKind,
+  rawName: string
+): Promise<string> {
+  const name = cleanCatalogName(rawName);
+  const normalizedKey = normalizeCatalogKey(name);
+  if (!name || !normalizedKey) return name;
+
+  const existing = await CatalogOptionModel.findOne({ kind, normalizedKey }).lean();
+  if (existing) {
+    return existing.name;
+  }
+
+  try {
+    await CatalogOptionModel.create({ kind, name, normalizedKey });
+    return name;
+  } catch (err) {
+    if ((err as { code?: number }).code === 11000) {
+      const winner = await CatalogOptionModel.findOne({ kind, normalizedKey }).lean();
+      if (winner) return winner.name;
+    }
+    throw err;
+  }
+}
+
 export const catalogService = {
   async listBooks(options: {
     search?: string;
@@ -68,6 +107,7 @@ export const catalogService = {
       ];
     }
     if (options.cursor) {
+      assertValidObjectId(options.cursor, 'cursor');
       query._id = { $lt: options.cursor };
     }
 
@@ -134,13 +174,14 @@ export const catalogService = {
       throw Errors.conflict('DUPLICATE_BOOK_CODE', 'Book code already exists');
     }
 
-    const col = input.column.trim();
+    const col = await resolveAndEnsureOption('COLUMN', input.column);
+    const bookType = await resolveAndEnsureOption('GENRE', input.type);
     const book = await BookModel.create({
       code: trimmedCode,
       column: col,
       location: col,
       title: input.title.trim(),
-      type: input.type.trim(),
+      type: bookType,
       totalCopies: input.totalCopies,
       note: (input.note ?? '').trim(),
       active: true,
@@ -171,6 +212,7 @@ export const catalogService = {
     actorId: string,
     actorRole: Role
   ) {
+    assertValidObjectId(bookId, 'bookId');
     const existing = await BookModel.findById(bookId);
     if (!existing) throw Errors.notFound('Book');
 
@@ -209,12 +251,14 @@ export const catalogService = {
     }
 
     if (updates.column !== undefined) {
-      const col = updates.column.trim();
+      const col = await resolveAndEnsureOption('COLUMN', updates.column);
       setFields.column = col;
       setFields.location = col;
     }
     if (updates.title !== undefined) setFields.title = updates.title.trim();
-    if (updates.type !== undefined) setFields.type = updates.type.trim();
+    if (updates.type !== undefined) {
+      setFields.type = await resolveAndEnsureOption('GENRE', updates.type);
+    }
     if (updates.totalCopies !== undefined) setFields.totalCopies = updates.totalCopies;
     if (updates.note !== undefined) setFields.note = updates.note.trim();
     if (updates.active !== undefined) setFields.active = updates.active;
@@ -386,6 +430,32 @@ export const catalogService = {
       openCounts.map((row) => [String(row._id), row.count])
     );
 
+    const existingOptions = await CatalogOptionModel.find({}).lean();
+    const columnOptionMap = new Map<string, string>();
+    const genreOptionMap = new Map<string, string>();
+    for (const opt of existingOptions) {
+      const key = opt.normalizedKey || normalizeCatalogKey(opt.name);
+      if (!key) continue;
+      if (opt.kind === 'COLUMN') columnOptionMap.set(key, opt.name);
+      else genreOptionMap.set(key, opt.name);
+    }
+    const newOptionDocs: Array<{
+      kind: CatalogOptionKind;
+      name: string;
+      normalizedKey: string;
+    }> = [];
+    const resolveImportOption = (kind: CatalogOptionKind, raw: string): string => {
+      const cleaned = cleanCatalogName(raw);
+      const key = normalizeCatalogKey(cleaned);
+      if (!cleaned || !key) return cleaned;
+      const map = kind === 'COLUMN' ? columnOptionMap : genreOptionMap;
+      const found = map.get(key);
+      if (found) return found;
+      map.set(key, cleaned);
+      newOptionDocs.push({ kind, name: cleaned, normalizedKey: key });
+      return cleaned;
+    };
+
     const errors: ImportRowError[] = [];
     const bulkOps: Record<string, unknown>[] = [];
     let createdCount = 0;
@@ -433,6 +503,8 @@ export const catalogService = {
       }
       const totalCopies = Number(totalRaw);
       const codeLower = code.trim().toLowerCase();
+      const canonicalColumn = resolveImportOption('COLUMN', column);
+      const canonicalType = resolveImportOption('GENRE', parsedType.type);
 
       let existing = idRaw
         ? idMap.get(idRaw) ?? legacyIdMap.get(idRaw) ?? null
@@ -488,10 +560,10 @@ export const catalogService = {
             update: {
               $set: {
                 code,
-                column,
-                location: column,
+                column: canonicalColumn,
+                location: canonicalColumn,
                 title,
-                type: parsedType.type,
+                type: canonicalType,
                 totalCopies,
                 note,
                 active: true,
@@ -508,10 +580,10 @@ export const catalogService = {
         insertOne: {
           document: {
             code,
-            column,
-            location: column,
+            column: canonicalColumn,
+            location: canonicalColumn,
             title,
-            type: parsedType.type,
+            type: canonicalType,
             totalCopies,
             note,
             active: true,
@@ -519,6 +591,19 @@ export const catalogService = {
         },
       });
       createdCount++;
+    }
+
+    if (newOptionDocs.length > 0) {
+      await CatalogOptionModel.bulkWrite(
+        newOptionDocs.map((doc) => ({
+          updateOne: {
+            filter: { kind: doc.kind, normalizedKey: doc.normalizedKey },
+            update: { $setOnInsert: doc },
+            upsert: true,
+          },
+        })) as any,
+        { ordered: false }
+      );
     }
 
     const CHUNK_SIZE = 1000;
@@ -603,11 +688,13 @@ export const catalogService = {
 
     const setFields: Record<string, unknown> = {};
     if (updates.column !== undefined) {
-      const col = updates.column.trim();
+      const col = await resolveAndEnsureOption('COLUMN', updates.column);
       setFields.column = col;
       setFields.location = col;
     }
-    if (updates.type !== undefined) setFields.type = updates.type.trim();
+    if (updates.type !== undefined) {
+      setFields.type = await resolveAndEnsureOption('GENRE', updates.type);
+    }
     if (updates.totalCopies !== undefined) setFields.totalCopies = updates.totalCopies;
     if (updates.note !== undefined) setFields.note = updates.note.trim();
 
@@ -695,5 +782,381 @@ export const catalogService = {
     });
 
     return { deletedCount, skippedCount };
+  },
+
+  async deduplicateAndSyncOptions(actor?: { actorId: string; actorRole: Role }) {
+    const [existingOptions, activeBooks] = await Promise.all([
+      CatalogOptionModel.find({}).sort({ _id: 1 }).lean(),
+      BookModel.find({ active: true }).select('_id column location type').lean(),
+    ]);
+
+    let removedColumns = 0;
+    let removedGenres = 0;
+    const optionIdsToDelete: mongoose.Types.ObjectId[] = [];
+    const optionUpdates: Record<string, unknown>[] = [];
+    const optionsToInsert: Array<{
+      kind: CatalogOptionKind;
+      name: string;
+      normalizedKey: string;
+    }> = [];
+    const canonicalMaps: Record<CatalogOptionKind, Map<string, string>> = {
+      COLUMN: new Map<string, string>(),
+      GENRE: new Map<string, string>(),
+    };
+
+    for (const kind of ['COLUMN', 'GENRE'] as CatalogOptionKind[]) {
+      const groups = new Map<string, typeof existingOptions>();
+      for (const opt of existingOptions) {
+        if (opt.kind !== kind) continue;
+        const key = normalizeCatalogKey(opt.name);
+        if (!key) {
+          optionIdsToDelete.push(opt._id as mongoose.Types.ObjectId);
+          if (kind === 'COLUMN') removedColumns++;
+          else removedGenres++;
+          continue;
+        }
+        const list = groups.get(key) ?? [];
+        list.push(opt);
+        groups.set(key, list);
+      }
+
+      for (const [key, list] of groups.entries()) {
+        const winner =
+          list.find((o) => hasVietnameseDiacritics(o.name)) ?? list[0];
+        const cleanWinnerName = cleanCatalogName(winner.name);
+        canonicalMaps[kind].set(key, cleanWinnerName);
+
+        if (winner.name !== cleanWinnerName || winner.normalizedKey !== key) {
+          optionUpdates.push({
+            updateOne: {
+              filter: { _id: winner._id },
+              update: {
+                $set: { name: cleanWinnerName, normalizedKey: key },
+              },
+            },
+          });
+        }
+
+        for (const item of list) {
+          if (String(item._id) !== String(winner._id)) {
+            optionIdsToDelete.push(item._id as mongoose.Types.ObjectId);
+            if (kind === 'COLUMN') removedColumns++;
+            else removedGenres++;
+          }
+        }
+      }
+
+      // Collect book values missing from CatalogOptionModel
+      const bookVariants = new Map<string, string[]>();
+      for (const b of activeBooks) {
+        const rawVal =
+          kind === 'COLUMN'
+            ? b.column || b.location || ''
+            : LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type ?? '';
+        const cleaned = cleanCatalogName(rawVal);
+        const key = normalizeCatalogKey(cleaned);
+        if (!cleaned || !key) continue;
+        if (!canonicalMaps[kind].has(key)) {
+          const variants = bookVariants.get(key) ?? [];
+          variants.push(cleaned);
+          bookVariants.set(key, variants);
+        }
+      }
+
+      for (const [key, variants] of bookVariants.entries()) {
+        const canonical = pickCanonicalName(variants);
+        if (!canonical) continue;
+        canonicalMaps[kind].set(key, canonical);
+        optionsToInsert.push({ kind, name: canonical, normalizedKey: key });
+      }
+    }
+
+    if (optionIdsToDelete.length > 0) {
+      await CatalogOptionModel.deleteMany({ _id: { $in: optionIdsToDelete } });
+    }
+    if (optionUpdates.length > 0) {
+      await CatalogOptionModel.bulkWrite(optionUpdates as any, { ordered: false });
+    }
+    if (optionsToInsert.length > 0) {
+      await CatalogOptionModel.bulkWrite(
+        optionsToInsert.map((doc) => ({
+          updateOne: {
+            filter: { kind: doc.kind, normalizedKey: doc.normalizedKey },
+            update: { $setOnInsert: doc },
+            upsert: true,
+          },
+        })) as any,
+        { ordered: false }
+      );
+    }
+
+    const bookBulkOps: Record<string, unknown>[] = [];
+    for (const b of activeBooks) {
+      const colRaw = b.column || b.location || '';
+      const colKey = normalizeCatalogKey(colRaw);
+      const canonicalCol = colKey ? canonicalMaps.COLUMN.get(colKey) : undefined;
+
+      const typeRaw = LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type ?? '';
+      const typeKey = normalizeCatalogKey(typeRaw);
+      const canonicalType = typeKey ? canonicalMaps.GENRE.get(typeKey) : undefined;
+
+      const setFields: Record<string, unknown> = {};
+      if (canonicalCol && (b.column !== canonicalCol || b.location !== canonicalCol)) {
+        setFields.column = canonicalCol;
+        setFields.location = canonicalCol;
+      }
+      if (canonicalType && b.type !== canonicalType) {
+        setFields.type = canonicalType;
+      }
+      if (Object.keys(setFields).length > 0) {
+        bookBulkOps.push({
+          updateOne: {
+            filter: { _id: b._id },
+            update: { $set: setFields },
+          },
+        });
+      }
+    }
+
+    const CHUNK_SIZE = 1000;
+    for (let i = 0; i < bookBulkOps.length; i += CHUNK_SIZE) {
+      await BookModel.bulkWrite(bookBulkOps.slice(i, i + CHUNK_SIZE) as any, {
+        ordered: false,
+      });
+    }
+
+    if (actor) {
+      await auditService.log({
+        actorId: actor.actorId,
+        actorRole: actor.actorRole,
+        action: 'CATALOG_OPTIONS_DEDUPLICATED',
+        targetType: 'CatalogOption',
+        targetId: `removed:${removedColumns + removedGenres}`,
+        reason: `Cột xóa trùng: ${removedColumns}, Thể loại xóa trùng: ${removedGenres}, Sách chuẩn hóa: ${bookBulkOps.length}`,
+      });
+    }
+
+    return {
+      removedColumns,
+      removedGenres,
+      updatedBooks: bookBulkOps.length,
+    };
+  },
+
+  async listCatalogOptions() {
+    await this.deduplicateAndSyncOptions();
+    const [options, activeBooks] = await Promise.all([
+      CatalogOptionModel.find({}).lean(),
+      BookModel.find({ active: true }).select('column location type').lean(),
+    ]);
+
+    const colCounts = new Map<string, number>();
+    const genreCounts = new Map<string, number>();
+    for (const b of activeBooks) {
+      const colKey = normalizeCatalogKey(b.column || b.location || '');
+      if (colKey) colCounts.set(colKey, (colCounts.get(colKey) ?? 0) + 1);
+      const genreKey = normalizeCatalogKey(LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type ?? '');
+      if (genreKey) genreCounts.set(genreKey, (genreCounts.get(genreKey) ?? 0) + 1);
+    }
+
+    const columns = options
+      .filter((o) => o.kind === 'COLUMN')
+      .map((o) => ({
+        _id: o._id,
+        kind: o.kind,
+        name: o.name,
+        normalizedKey: o.normalizedKey,
+        bookCount: colCounts.get(o.normalizedKey) ?? 0,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+
+    const genres = options
+      .filter((o) => o.kind === 'GENRE')
+      .map((o) => ({
+        _id: o._id,
+        kind: o.kind,
+        name: o.name,
+        normalizedKey: o.normalizedKey,
+        bookCount: genreCounts.get(o.normalizedKey) ?? 0,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+
+    return { columns, genres };
+  },
+
+  async createCatalogOption(
+    kind: CatalogOptionKind,
+    rawName: string,
+    actorId: string,
+    actorRole: Role
+  ) {
+    const name = cleanCatalogName(rawName);
+    if (!name || name.length > 50) {
+      throw Errors.validation('Tên cột/thể loại phải từ 1 đến 50 ký tự');
+    }
+    const normalizedKey = normalizeCatalogKey(name);
+    if (!normalizedKey) {
+      throw Errors.validation('Tên cột/thể loại không hợp lệ');
+    }
+
+    const existing = await CatalogOptionModel.findOne({
+      kind,
+      normalizedKey,
+    }).lean();
+    if (existing) {
+      throw Errors.conflict(
+        'DUPLICATE_CATALOG_OPTION',
+        kind === 'COLUMN'
+          ? `Cột "${existing.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+          : `Thể loại "${existing.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+      );
+    }
+
+    const created = await CatalogOptionModel.create({
+      kind,
+      name,
+      normalizedKey,
+    });
+
+    await auditService.log({
+      actorId,
+      actorRole,
+      action: 'CATALOG_OPTION_CREATED',
+      targetType: 'CatalogOption',
+      targetId: `${kind}:${name}`,
+    });
+
+    return {
+      _id: created._id,
+      kind: created.kind,
+      name: created.name,
+      normalizedKey: created.normalizedKey,
+      bookCount: 0,
+    };
+  },
+
+  async updateCatalogOption(
+    optionId: string,
+    rawName: string,
+    actorId: string,
+    actorRole: Role
+  ) {
+    assertValidObjectId(optionId, 'optionId');
+    const existing = await CatalogOptionModel.findById(optionId);
+    if (!existing) throw Errors.notFound('CatalogOption');
+
+    const name = cleanCatalogName(rawName);
+    if (!name || name.length > 50) {
+      throw Errors.validation('Tên cột/thể loại phải từ 1 đến 50 ký tự');
+    }
+    const normalizedKey = normalizeCatalogKey(name);
+    if (!normalizedKey) {
+      throw Errors.validation('Tên cột/thể loại không hợp lệ');
+    }
+
+    const duplicate = await CatalogOptionModel.findOne({
+      kind: existing.kind,
+      normalizedKey,
+      _id: { $ne: existing._id },
+    }).lean();
+    if (duplicate) {
+      throw Errors.conflict(
+        'DUPLICATE_CATALOG_OPTION',
+        existing.kind === 'COLUMN'
+          ? `Cột "${duplicate.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+          : `Thể loại "${duplicate.name}" đã tồn tại (không phân biệt hoa thường và dấu tiếng Việt).`
+      );
+    }
+
+    const oldName = existing.name;
+    const oldKey = existing.normalizedKey;
+
+    const activeBooks = await BookModel.find({ active: true })
+      .select('_id column location type')
+      .lean();
+    const matchingBookIds = activeBooks
+      .filter((b) => {
+        const val =
+          existing.kind === 'COLUMN'
+            ? b.column || b.location || ''
+            : LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type ?? '';
+        return normalizeCatalogKey(val) === oldKey;
+      })
+      .map((b) => b._id);
+
+    if (matchingBookIds.length > 0) {
+      const CHUNK_SIZE = 1000;
+      const setFields =
+        existing.kind === 'COLUMN'
+          ? { column: name, location: name }
+          : { type: name };
+      for (let i = 0; i < matchingBookIds.length; i += CHUNK_SIZE) {
+        await BookModel.updateMany(
+          { _id: { $in: matchingBookIds.slice(i, i + CHUNK_SIZE) } },
+          { $set: setFields }
+        );
+      }
+    }
+
+    existing.name = name;
+    existing.normalizedKey = normalizedKey;
+    await existing.save();
+
+    await auditService.log({
+      actorId,
+      actorRole,
+      action: 'CATALOG_OPTION_UPDATED',
+      targetType: 'CatalogOption',
+      targetId: `${existing.kind}:${oldName}->${name}`,
+      reason: `Cập nhật ${matchingBookIds.length} đầu sách`,
+    });
+
+    return {
+      _id: existing._id,
+      kind: existing.kind,
+      name: existing.name,
+      normalizedKey: existing.normalizedKey,
+      bookCount: matchingBookIds.length,
+    };
+  },
+
+  async deleteCatalogOption(
+    optionId: string,
+    actorId: string,
+    actorRole: Role
+  ) {
+    assertValidObjectId(optionId, 'optionId');
+    const existing = await CatalogOptionModel.findById(optionId);
+    if (!existing) throw Errors.notFound('CatalogOption');
+
+    const activeBooks = await BookModel.find({ active: true })
+      .select('column location type')
+      .lean();
+    const bookCount = activeBooks.filter((b) => {
+      const val =
+        existing.kind === 'COLUMN'
+          ? b.column || b.location || ''
+          : LEGACY_BOOK_TYPE_TO_VI[b.type] ?? b.type ?? '';
+      return normalizeCatalogKey(val) === existing.normalizedKey;
+    }).length;
+
+    if (bookCount > 0) {
+      throw Errors.conflict(
+        'CATALOG_OPTION_IN_USE',
+        `Không thể xóa "${existing.name}" vì đang có ${bookCount} đầu sách sử dụng. Hãy sửa tên hoặc chuyển sách trước.`
+      );
+    }
+
+    await CatalogOptionModel.deleteOne({ _id: existing._id });
+
+    await auditService.log({
+      actorId,
+      actorRole,
+      action: 'CATALOG_OPTION_DELETED',
+      targetType: 'CatalogOption',
+      targetId: `${existing.kind}:${existing.name}`,
+    });
+
+    return { deleted: true };
   },
 };
