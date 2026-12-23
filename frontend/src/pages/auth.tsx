@@ -238,28 +238,30 @@ export function RegisterPage() {
       <h2>Đăng ký tài khoản</h2>
       <form className="stack" onSubmit={submit} noValidate>
         {formErr && <div className="error-banner" role="alert">{formErr}</div>}
+        <Field label="Họ và tên" required error={errs.name}>
+          <input placeholder="Nhập họ và tên" value={f.name} onChange={(e) => set('name', e.target.value)} />
+        </Field>
         <div className="grid-2">
-          <Field label="Họ và tên" required error={errs.name}>
-            <input value={f.name} onChange={(e) => set('name', e.target.value)} />
-          </Field>
-          <Field
-            label="Tên đăng nhập"
-            required
-            error={errs.username}
-            hint="4–30 ký tự không dấu, không đổi được sau khi tạo (BR-71)"
-          >
+          <Field label="Tên đăng nhập" required error={errs.username}>
             <input
               maxLength={30}
               autoComplete="username"
+              placeholder="4–30 ký tự không dấu, không đổi được"
               value={f.username}
               onChange={(e) => set('username', e.target.value)}
             />
           </Field>
-          <Field label="Số điện thoại" required error={errs.phone} hint="Gồm 10 chữ số, dùng để liên hệ (BR-05)">
-            <input inputMode="numeric" maxLength={10} value={f.phone} onChange={(e) => set('phone', e.target.value.replace(/\D/g, ''))} />
+          <Field label="Số điện thoại" required error={errs.phone}>
+            <input
+              inputMode="numeric"
+              maxLength={10}
+              placeholder="10 chữ số, bắt đầu bằng 0"
+              value={f.phone}
+              onChange={(e) => set('phone', e.target.value.replace(/\D/g, ''))}
+            />
           </Field>
           <Field label="Mật khẩu" required error={errs.password}>
-            <PasswordInput value={f.password} onChange={(v) => set('password', v)} placeholder="Tối thiểu 8 ký tự, có cả chữ và số" autoComplete="new-password" />
+            <PasswordInput value={f.password} onChange={(v) => set('password', v)} placeholder="Tối thiểu 8 ký tự, chữ và số" autoComplete="new-password" />
           </Field>
           <Field label="Xác nhận mật khẩu" required error={errs.confirm}>
             <PasswordInput value={f.confirm} onChange={(v) => set('confirm', v)} placeholder="Nhập lại mật khẩu" autoComplete="new-password" />
@@ -275,10 +277,10 @@ export function RegisterPage() {
         {isStudent ? (
           <div className="grid-2">
             <Field label="Lớp" required error={errs.className}>
-              <input value={f.className} onChange={(e) => set('className', e.target.value)} />
+              <input placeholder="VD: CNTT-K46" value={f.className} onChange={(e) => set('className', e.target.value)} />
             </Field>
             <Field label="Năm sinh" required error={errs.birthYear}>
-              <input inputMode="numeric" maxLength={4} value={f.birthYear} onChange={(e) => set('birthYear', e.target.value.replace(/\D/g, ''))} />
+              <input inputMode="numeric" maxLength={4} placeholder="VD: 2005" value={f.birthYear} onChange={(e) => set('birthYear', e.target.value.replace(/\D/g, ''))} />
             </Field>
           </div>
         ) : (
@@ -290,8 +292,8 @@ export function RegisterPage() {
           </Field>
         )}
 
-        <Field label="Số CCCD" required error={errs.cccd} hint="Gồm đúng 12 chữ số (BR-04)">
-          <input inputMode="numeric" maxLength={12} value={f.cccd} onChange={(e) => set('cccd', e.target.value.replace(/\D/g, ''))} />
+        <Field label="Số CCCD" required error={errs.cccd}>
+          <input inputMode="numeric" maxLength={12} placeholder="Gồm đúng 12 chữ số" value={f.cccd} onChange={(e) => set('cccd', e.target.value.replace(/\D/g, ''))} />
         </Field>
 
         <Field label="Ảnh chân dung" required error={errs.avatar} hint="JPG hoặc PNG, tối đa 5 MB">
