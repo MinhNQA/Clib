@@ -7,7 +7,7 @@ import { BorrowerDashboard, BorrowReturnPage, HistoryPage, LibraryPage } from '.
 import { BooksPage, LibrarianDashboard } from './pages/librarian';
 import { ApprovalsPage, MembersPage } from './pages/approvals';
 import { AdminDashboard, LogsPage, PermissionsPage, PhtDashboard } from './pages/admin';
-import { ProfilePage } from './pages/profile';
+import { ProfilePage, SettingsPage } from './pages/profile';
 import { SEED_USERS } from './data/seed';
 import { APP_MODE } from './lib/api';
 import { Button } from './components/ui';
@@ -43,6 +43,7 @@ export default function App() {
           <Route path="/nhat-ky" element={<RequireRole roles={['AD']}><LogsPage /></RequireRole>} />
           <Route path="/phan-quyen" element={<RequireRole roles={['AD']}><PermissionsPage /></RequireRole>} />
           <Route path="/ho-so" element={<ProfilePage />} />
+          <Route path="/cai-dat" element={<SettingsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
@@ -95,7 +96,7 @@ function DemoPanel() {
             const u = demoUsers.find((x) => x.id === e.target.value);
             if (!u) return;
             await logout();
-            await login(u.cccd || u.phone, u.password);
+            await login(u.username, u.password);
           }}
         >
           <option value="">— Chọn tài khoản —</option>

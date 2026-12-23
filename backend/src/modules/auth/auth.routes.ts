@@ -30,9 +30,18 @@ const avatarRefSchema = z
   .nullable()
   .optional();
 
+const usernameSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9._-]{3,29}$/,
+    'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)'
+  );
+
 const registerSchema = z.object({
   body: z.object({
     name: z.string().min(2),
+    username: usernameSchema,
     phone: z.string().min(8),
     cccd: z.string().min(9),
     password: z.string().min(6),
@@ -67,7 +76,13 @@ const profileSchema = z.object({
 const passwordSchema = z.object({
   body: z.object({
     currentPassword: z.string().min(1),
-    newPassword: z.string().min(6),
+    newPassword: z
+      .string()
+      .min(8, 'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)')
+      .refine(
+        (v) => /[A-Za-z]/.test(v) && /\d/.test(v),
+        'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)'
+      ),
   }),
 });
 

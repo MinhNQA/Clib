@@ -26,6 +26,13 @@ const bulkReviewSchema = z.object({
 const adminCreateSchema = z.object({
   body: z.object({
     name: z.string().min(2),
+    username: z
+      .string()
+      .trim()
+      .regex(
+        /^[A-Za-z0-9][A-Za-z0-9._-]{3,29}$/,
+        'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)'
+      ),
     phone: z.string().min(8),
     cccd: z.string().min(9),
     password: z.string().min(6),

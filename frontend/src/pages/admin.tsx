@@ -7,7 +7,7 @@ import { Badge, Button, Dialog, Empty, Field, Kpi, PAGE_SIZE, PageHeader, Pager,
 import { useToast } from '../components/shell';
 import { fmtDate, fmtDateTime } from '../lib/date';
 import { normalize } from '../lib/text';
-import { validateCCCD, validateName, validatePassword, validatePhone } from '../lib/validation';
+import { validateCCCD, validateName, validatePassword, validatePhone, validateUsername } from '../lib/validation';
 
 // ---------- Bảng điều khiển Phó hiệu trưởng (SCR-30) ----------
 export function PhtDashboard() {
@@ -205,7 +205,16 @@ export function PermissionsPage() {
   const [pwErr, setPwErr] = useState<Record<string, string>>({});
 
   const rows = useMemo(
-    () => state.users.filter((u) => !q || normalize(u.name).includes(normalize(q))),
+    () =>
+      state.users.filter((u) => {
+        if (!q) return true;
+        const nq = normalize(q);
+        return (
+          normalize(u.name).includes(nq) ||
+          normalize(u.username ?? '').includes(nq) ||
+          normalize(u.phone).includes(nq)
+        );
+      }),
     [state.users, q],
   );
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -347,10 +356,11 @@ function CreateInternal({
 }: {
   open: boolean;
   onClose: () => void;
-  onSave: (u: { name: string; phone: string; cccd: string; role: Role }) => Promise<{ ok: boolean; error?: string }>;
+  onSave: (u: { name: string; username: string; phone: string; cccd: string; role: Role }) => Promise<{ ok: boolean; error?: string }>;
 }) {
   const toast = useToast();
   const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
   const [phone, setPhone] = useState('');
   const [cccd, setCccd] = useState('');
   const [role, setRole] = useState<Role>('TT');
@@ -360,14 +370,18 @@ function CreateInternal({
     e.preventDefault();
     const er: Record<string, string> = {};
     const n = validateName(name); if (n) er.name = n;
+    const un = validateUsername(username); if (un) er.username = un;
     const p = validatePhone(phone); if (p) er.phone = p;
     const c = validateCCCD(cccd); if (c) er.cccd = c;
     setErrs(er);
     if (Object.keys(er).length) return;
-    const r = await onSave({ name: name.trim(), phone, cccd, role });
-    if (!r.ok) return setErrs({ cccd: r.error ?? 'Lỗi' });
+    const r = await onSave({ name: name.trim(), username: username.trim(), phone, cccd, role });
+    if (!r.ok) {
+      if (r.error?.includes('Tên đăng nhập')) return setErrs({ username: r.error });
+      return setErrs({ cccd: r.error ?? 'Lỗi' });
+    }
     toast('Đã tạo tài khoản. Mật khẩu tạm sẽ được đổi khi đăng nhập lần đầu.', 'ok');
-    setName(''); setPhone(''); setCccd('');
+    setName(''); setUsername(''); setPhone(''); setCccd('');
     onClose();
   };
 
@@ -375,6 +389,7 @@ function CreateInternal({
     <Dialog open={open} title="Tạo tài khoản nội bộ" onClose={onClose} footer={null}>
       <form className="stack" onSubmit={submit} noValidate>
         <Field label="Họ tên" required error={errs.name}><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        <Field label="Tên đăng nhập" required error={errs.username} hint="4–30 ký tự không dấu (BR-71)"><input maxLength={30} value={username} onChange={(e) => setUsername(e.target.value)} /></Field>
         <Field label="Số CCCD" required error={errs.cccd}><input inputMode="numeric" maxLength={12} value={cccd} onChange={(e) => setCccd(e.target.value.replace(/\D/g, ''))} /></Field>
         <Field label="SĐT" required error={errs.phone}><input inputMode="numeric" maxLength={10} value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))} /></Field>
         <Field label="Vai trò" required>

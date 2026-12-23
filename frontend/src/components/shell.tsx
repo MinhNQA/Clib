@@ -130,6 +130,9 @@ export function AppShell() {
           <NavLink to="/ho-so" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
             <span className="nav-icon" aria-hidden>◉</span>Hồ sơ cá nhân
           </NavLink>
+          <NavLink to="/cai-dat" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+            <span className="nav-icon" aria-hidden>⚙</span>Cài đặt
+          </NavLink>
         </nav>
         <div className="sidebar-foot">
           <button className="nav-item" onClick={onLogout}>⎋ Đăng xuất</button>

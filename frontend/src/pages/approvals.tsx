@@ -289,7 +289,14 @@ export function MembersPage({
     }
     if (!canApprove && status && u.status !== status) return false;
     if (role && u.role !== role) return false;
-    if (q && !normalize(u.name).includes(normalize(q))) return false;
+    if (q) {
+      const nq = normalize(q);
+      const hit =
+        normalize(u.name).includes(nq) ||
+        normalize(u.username ?? '').includes(nq) ||
+        normalize(u.phone).includes(nq);
+      if (!hit) return false;
+    }
     return true;
   });
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -414,7 +421,7 @@ export function MembersPage({
         />
       )}
       <div className="card toolbar">
-        <input className="search" placeholder="Tìm theo họ tên…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <input className="search" placeholder="Tìm theo họ tên, tên đăng nhập, SĐT…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
         <select value={role} onChange={(e) => { setRole(e.target.value); setPage(1); }}>
           <option value="">Vai trò: Tất cả</option>
           {BORROWER_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
@@ -566,6 +573,7 @@ export function MembersPage({
             <dl className="detail-grid">
               <dt>{pick.role === 'HSSV' ? 'Lớp' : 'Khoa'}</dt><dd>{pick.role === 'HSSV' ? pick.className : pick.dept}</dd>
               {pick.role === 'HSSV' && <><dt>Năm sinh</dt><dd>{pick.birthYear}</dd></>}
+              <dt>Tên đăng nhập</dt><dd>{pick.username || '—'}</dd>
               <dt>SĐT</dt><dd>{pick.phone}</dd>
               <dt>Số CCCD</dt><dd>{canApprove ? (pick.cccd || '— (đã mã hóa)') : maskCCCD(pick.cccd)}</dd>
               <dt>Ngày đăng ký</dt><dd>{fmtDate(pick.createdAt.slice(0, 10))}</dd>
@@ -632,7 +640,7 @@ export function MembersPage({
         open={importOpen}
         title="Nhập tài khoản từ Excel"
         description="Tải lên tệp .xlsx để thêm mới hoặc cập nhật tài khoản người mượn (HSSV, CB, NV, GV)."
-        columnsHint="Mã tài khoản (tùy chọn), Họ tên*, Vai trò*, Lớp/Năm sinh (HSSV) hoặc Khoa/Đơn vị (CB/NV/GV), SĐT*, Số CCCD* (khi tạo mới), Trạng thái, Lý do từ chối, Mật khẩu"
+        columnsHint="Mã tài khoản (tùy chọn), Họ tên*, Tên đăng nhập*, Vai trò*, Lớp/Năm sinh (HSSV) hoặc Khoa/Đơn vị (CB/NV/GV), SĐT*, Số CCCD* (khi tạo mới), Trạng thái, Lý do từ chối, Mật khẩu"
         onClose={() => setImportOpen(false)}
         onDownloadTemplate={() => exportAccountsExcel({ template: true })}
         onImport={(file) => importAccountsExcel(file)}

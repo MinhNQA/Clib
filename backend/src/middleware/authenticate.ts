@@ -1,10 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { Errors } from '../shared/errors.js';
+import { UserModel } from '../modules/accounts/user.model.js';
 
 export interface AuthPayload {
   userId: string;
   role: string;
+  sv?: number;
 }
 
 declare global {
@@ -19,11 +21,11 @@ export function getJwtSecret(): string {
   return process.env.JWT_SECRET || 'dev-clib-secret-change-in-prod';
 }
 
-export function authenticate(
+export async function authenticate(
   req: Request,
   _res: Response,
   next: NextFunction
-): void {
+): Promise<void> {
   const cookieToken = req.cookies?.clib_session;
   const authHeader = req.headers.authorization;
   const bearerToken = authHeader?.startsWith('Bearer ')
@@ -38,6 +40,17 @@ export function authenticate(
 
   try {
     const payload = jwt.verify(token, getJwtSecret()) as AuthPayload;
+    const user = await UserModel.findById(payload.userId)
+      .select('sessionVersion isLocked')
+      .lean();
+    if (
+      !user ||
+      user.isLocked ||
+      (user.sessionVersion ?? 0) !== (payload.sv ?? 0)
+    ) {
+      next(Errors.unauthorized('Invalid or expired session'));
+      return;
+    }
     req.user = payload;
     next();
   } catch {

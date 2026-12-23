@@ -54,11 +54,12 @@ export const authController = {
 
   async changePassword(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      await authService.changePassword(
+      const { token } = await authService.changePassword(
         req.user!.userId,
         req.body.currentPassword,
         req.body.newPassword
       );
+      res.cookie('clib_session', token, COOKIE_OPTIONS);
       res.json({ data: { updated: true } });
     } catch (err) {
       next(err);

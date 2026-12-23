@@ -8,6 +8,7 @@ import { auditService } from '../audit/audit.service.js';
 import { notificationService } from '../notifications/notification.service.js';
 
 const BORROWER_ROLES: Role[] = ['HSSV', 'CB', 'NV', 'GV'];
+export const USERNAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,29}$/;
 
 export function hashCccd(cccd: string): string {
   const normalized = cccd.replace(/\s+/g, '').trim();
@@ -18,12 +19,16 @@ function sanitizeUser(user: any) {
   const obj = user.toObject ? user.toObject() : { ...user };
   delete obj.passwordHash;
   delete obj.cccdHash;
+  delete obj.passwordChangeFailures;
+  delete obj.passwordChangeLockedUntil;
+  delete obj.sessionVersion;
   return obj;
 }
 
 export const authService = {
   async register(input: {
     name: string;
+    username: string;
     phone: string;
     cccd: string;
     password: string;
@@ -33,6 +38,21 @@ export const authService = {
     department?: string;
     avatarRef?: string | null;
   }) {
+    const cleanUsername = input.username.trim();
+    if (!USERNAME_REGEX.test(cleanUsername)) {
+      throw Errors.validation(
+        'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)'
+      );
+    }
+    const usernameLower = cleanUsername.toLowerCase();
+    const existingUsername = await UserModel.findOne({ usernameLower }).lean();
+    if (existingUsername) {
+      throw Errors.conflict(
+        'USERNAME_ALREADY_EXISTS',
+        'Tên đăng nhập đã được sử dụng'
+      );
+    }
+
     const cccdHash = hashCccd(input.cccd);
     const existing = await UserModel.findOne({
       $or: [{ phone: input.phone }, { cccdHash }],
@@ -47,6 +67,8 @@ export const authService = {
     const passwordHash = await bcrypt.hash(input.password, 10);
     const user = await UserModel.create({
       name: input.name,
+      username: cleanUsername,
+      usernameLower,
       phone: input.phone,
       cccdHash,
       passwordHash,
@@ -59,6 +81,7 @@ export const authService = {
       avatarRef: input.avatarRef ?? null,
       consentAt: new Date(),
       mustChangePassword: false,
+      sessionVersion: 0,
     });
 
     await auditService.log({
@@ -73,11 +96,8 @@ export const authService = {
   },
 
   async login(identifier: string, password: string) {
-    const clean = identifier.replace(/\s+/g, '').trim();
-    const cccdHash = hashCccd(clean);
-    const user = await UserModel.findOne({
-      $or: [{ phone: clean }, { cccdHash }],
-    });
+    const clean = identifier.trim().toLowerCase();
+    const user = await UserModel.findOne({ usernameLower: clean });
 
     if (!user) {
       throw Errors.unauthorized('Invalid credentials');
@@ -93,7 +113,7 @@ export const authService = {
     }
 
     const token = jwt.sign(
-      { userId: String(user._id), role: user.role },
+      { userId: String(user._id), role: user.role, sv: user.sessionVersion ?? 0 },
       getJwtSecret(),
       { expiresIn: '7d' }
     );
@@ -221,14 +241,61 @@ export const authService = {
     const user = await UserModel.findById(userId);
     if (!user) throw Errors.notFound('User');
 
+    if (
+      user.passwordChangeLockedUntil &&
+      user.passwordChangeLockedUntil.getTime() > Date.now()
+    ) {
+      throw Errors.conflict(
+        'PASSWORD_CHANGE_LOCKED',
+        'Bạn đã nhập sai mật khẩu cũ 5 lần liên tiếp. Chức năng đổi mật khẩu tạm khóa 15 phút.'
+      );
+    }
+
+    if (
+      newPassword.length < 8 ||
+      !/[A-Za-z]/.test(newPassword) ||
+      !/\d/.test(newPassword)
+    ) {
+      throw Errors.validation('Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)');
+    }
+
     const valid = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!valid) {
-      throw Errors.unauthorized('Current password is incorrect');
+      const nextFailures = (user.passwordChangeFailures ?? 0) + 1;
+      if (nextFailures >= 5) {
+        user.passwordChangeFailures = 0;
+        user.passwordChangeLockedUntil = new Date(Date.now() + 15 * 60 * 1000);
+        await user.save();
+        throw Errors.conflict(
+          'PASSWORD_CHANGE_LOCKED',
+          'Bạn đã nhập sai mật khẩu cũ 5 lần liên tiếp. Chức năng đổi mật khẩu tạm khóa 15 phút.'
+        );
+      }
+      user.passwordChangeFailures = nextFailures;
+      await user.save();
+      throw Errors.conflict(
+        'INVALID_CURRENT_PASSWORD',
+        'Mật khẩu cũ không đúng'
+      );
+    }
+
+    const sameAsOld = await bcrypt.compare(newPassword, user.passwordHash);
+    if (sameAsOld) {
+      throw Errors.validation('Mật khẩu mới phải khác mật khẩu cũ (BR-72)');
     }
 
     user.passwordHash = await bcrypt.hash(newPassword, 10);
     user.mustChangePassword = false;
+    user.passwordChangeFailures = 0;
+    user.passwordChangeLockedUntil = null;
+    user.sessionVersion = (user.sessionVersion ?? 0) + 1;
     await user.save();
+
+    const token = jwt.sign(
+      { userId: String(user._id), role: user.role, sv: user.sessionVersion },
+      getJwtSecret(),
+      { expiresIn: '7d' }
+    );
 
     await auditService.log({
       actorId: userId,
@@ -237,5 +304,14 @@ export const authService = {
       targetType: 'User',
       targetId: userId,
     });
+
+    await notificationService.notify(
+      userId,
+      'PASSWORD_CHANGED',
+      'Mật khẩu của bạn vừa được thay đổi. Nếu không phải bạn, hãy liên hệ Thủ thư ngay.',
+      'account'
+    );
+
+    return { token };
   },
 };

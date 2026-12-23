@@ -10,10 +10,10 @@ import {
   validateBirthYear,
   validateCCCD,
   validateImage,
-  validateLoginIdentifier,
   validateName,
   validatePassword,
   validatePhone,
+  validateUsername,
 } from '../lib/validation';
 import { BORROWER_ROLES, ROLE_LABEL, type BorrowerRole } from '../types';
 
@@ -45,15 +45,15 @@ export function LoginPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const fe: typeof fieldErr = {};
-    if (!identifier) fe.identifier = 'Vui lòng nhập số CCCD hoặc SĐT';
+    if (!identifier.trim()) fe.identifier = 'Vui lòng nhập tên đăng nhập';
     else {
-      const idErr = validateLoginIdentifier(identifier);
+      const idErr = validateUsername(identifier);
       if (idErr) fe.identifier = idErr;
     }
     if (!pw) fe.pw = 'Vui lòng nhập mật khẩu';
     setFieldErr(fe);
     if (fe.identifier || fe.pw) return;
-    const r = await login(identifier, pw);
+    const r = await login(identifier.trim(), pw);
     if (!r.ok) {
       setErr(r.error ?? 'Đăng nhập thất bại');
       return;
@@ -66,7 +66,7 @@ export function LoginPage() {
   const quick = (id: string) => {
     const u = SEED_USERS.find((x) => x.id === id);
     if (!u) return;
-    setIdentifier(u.cccd);
+    setIdentifier(u.username);
     setPw(u.password);
     setErr(null);
     setFieldErr({});
@@ -78,18 +78,17 @@ export function LoginPage() {
       <form className="stack" onSubmit={submit} noValidate>
         {err && <div className="error-banner" role="alert">{err}</div>}
         <Field
-          label="Số CCCD hoặc SĐT"
+          label="Tên đăng nhập"
           required
           error={fieldErr.identifier}
-          hint="Nhập số CCCD (12 chữ số) hoặc SĐT (10 chữ số)"
+          hint="4–30 ký tự (chữ không dấu, số, ., _, -)"
         >
           <input
-            inputMode="numeric"
-            maxLength={12}
+            maxLength={30}
             autoComplete="username"
-            placeholder="VD: 0901234567 hoặc 000000000001"
+            placeholder="VD: thuthu"
             value={identifier}
-            onChange={(e) => setIdentifier(e.target.value.replace(/\D/g, ''))}
+            onChange={(e) => setIdentifier(e.target.value)}
           />
         </Field>
         <Field label="Mật khẩu" required error={fieldErr.pw}>
@@ -99,7 +98,7 @@ export function LoginPage() {
       </form>
       <div className="auth-links">
         <Link className="link" to="/dang-ky">Đăng ký tài khoản</Link>
-        <span className="muted">Quên mật khẩu? Liên hệ quản trị viên</span>
+        <span className="muted">Quên mật khẩu? Người mượn liên hệ Thủ thư; tài khoản nội bộ liên hệ Admin</span>
       </div>
 
       {APP_MODE === 'demo' && (
@@ -122,6 +121,7 @@ export function LoginPage() {
 
 type Form = {
   name: string;
+  username: string;
   phone: string;
   password: string;
   confirm: string;
@@ -138,7 +138,7 @@ export function RegisterPage() {
   const nav = useNavigate();
   const toast = useToast();
   const [f, setF] = useState<Form>({
-    name: '', phone: '', password: '', confirm: '', role: 'HSSV',
+    name: '', username: '', phone: '', password: '', confirm: '', role: 'HSSV',
     className: '', birthYear: '', dept: '', cccd: '', consent: false,
   });
   const [file, setFile] = useState<File | null>(null);
@@ -155,6 +155,7 @@ export function RegisterPage() {
   const validate = (): Partial<Record<keyof Form | 'avatar', string>> => {
     const e: typeof errs = {};
     const n = validateName(f.name); if (n) e.name = n;
+    const un = validateUsername(f.username); if (un) e.username = un;
     const p = validatePhone(f.phone); if (p) e.phone = p;
     const pw = validatePassword(f.password); if (pw) e.password = pw;
     if (f.confirm !== f.password) e.confirm = 'Mật khẩu xác nhận không khớp';
@@ -191,6 +192,7 @@ export function RegisterPage() {
     setTimeout(async () => {
       const r = await registerAccount({
         name: f.name.trim(),
+        username: f.username.trim(),
         phone: f.phone,
         password: f.password,
         cccd: f.cccd,
@@ -202,11 +204,12 @@ export function RegisterPage() {
       });
       setBusy(false);
       if (!r.ok) {
-        if (r.error?.includes('CCCD')) setErrs((s) => ({ ...s, cccd: r.error }));
+        if (r.error?.includes('Tên đăng nhập')) setErrs((s) => ({ ...s, username: r.error }));
+        else if (r.error?.includes('CCCD')) setErrs((s) => ({ ...s, cccd: r.error }));
         else setFormErr(r.error ?? 'Có lỗi hệ thống, vui lòng thử lại. Dữ liệu đã nhập được giữ lại.'); // E4
         return;
       }
-      setDone(f.cccd);
+      setDone(f.username.trim());
       toast('Đã gửi hồ sơ, chờ duyệt', 'ok');
     }, 400);
   };
@@ -220,8 +223,8 @@ export function RegisterPage() {
             Hồ sơ đã được gửi tới Phó hiệu trưởng. Trong lúc chờ duyệt, bạn vẫn xem được Thư viện, nhưng chưa mượn được sách.
           </div>
           <Button full onClick={() => {
-            const u = state.users.find((x) => x.cccd === done);
-            if (u) login(u.cccd, u.password);
+            const u = state.users.find((x) => (x.username ?? '').toLowerCase() === done.toLowerCase());
+            if (u) login(u.username, u.password);
             nav('/');
           }}>Vào hệ thống</Button>
           <Link className="link" to="/dang-nhap">Về trang đăng nhập</Link>
@@ -239,7 +242,20 @@ export function RegisterPage() {
           <Field label="Họ và tên" required error={errs.name}>
             <input value={f.name} onChange={(e) => set('name', e.target.value)} />
           </Field>
-          <Field label="Số điện thoại" required error={errs.phone}>
+          <Field
+            label="Tên đăng nhập"
+            required
+            error={errs.username}
+            hint="4–30 ký tự không dấu, không đổi được sau khi tạo (BR-71)"
+          >
+            <input
+              maxLength={30}
+              autoComplete="username"
+              value={f.username}
+              onChange={(e) => set('username', e.target.value)}
+            />
+          </Field>
+          <Field label="Số điện thoại" required error={errs.phone} hint="Gồm 10 chữ số, dùng để liên hệ (BR-05)">
             <input inputMode="numeric" maxLength={10} value={f.phone} onChange={(e) => set('phone', e.target.value.replace(/\D/g, ''))} />
           </Field>
           <Field label="Mật khẩu" required error={errs.password}>
@@ -274,7 +290,7 @@ export function RegisterPage() {
           </Field>
         )}
 
-        <Field label="Số CCCD" required error={errs.cccd} hint="Gồm đúng 12 chữ số, dùng để đăng nhập">
+        <Field label="Số CCCD" required error={errs.cccd} hint="Gồm đúng 12 chữ số (BR-04)">
           <input inputMode="numeric" maxLength={12} value={f.cccd} onChange={(e) => set('cccd', e.target.value.replace(/\D/g, ''))} />
         </Field>
 

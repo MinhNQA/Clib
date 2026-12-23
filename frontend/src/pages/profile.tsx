@@ -1,19 +1,29 @@
 import { useRef, useState, type FormEvent } from 'react';
+import { Link, Navigate } from 'react-router-dom';
 import { useStore } from '../store/store';
 import { Badge, Button, Field, PageHeader, PasswordInput } from '../components/ui';
 import { useToast } from '../components/shell';
 import { readAsDataURL, validateBirthYear, validateCCCD, validateImage, validatePassword, validatePhone } from '../lib/validation';
 import { BORROWER_ROLES, ROLE_LABEL, type Role } from '../types';
 
-// Hồ sơ cá nhân (SCR-04): xem, đổi mật khẩu, sửa và gửi duyệt lại khi bị từ chối (BR-14).
+// Hồ sơ cá nhân (SCR-04): xem, sửa và gửi duyệt lại khi bị từ chối (BR-14), bắt buộc đổi mật khẩu tạm (BR-41).
 export function ProfilePage() {
-  const { me, changePassword, resubmitAccount } = useStore();
+  const { me, changePassword } = useStore();
   const toast = useToast();
   if (!me) return null;
 
   return (
     <>
-      <PageHeader title="Hồ sơ cá nhân" />
+      <PageHeader
+        title="Hồ sơ cá nhân"
+        actions={
+          !me.mustChangePassword && (
+            <Link className="btn btn-outline btn-sm" to="/cai-dat">
+              ⚙ Cài đặt tài khoản
+            </Link>
+          )
+        }
+      />
       <div className="two-col">
         <div className="card stack">
           <div className="avatar-pick">
@@ -25,31 +35,43 @@ export function ProfilePage() {
             </div>
           </div>
           <dl className="detail-grid">
-            <dt>Số CCCD</dt><dd>{me.cccd}</dd>
+            <dt>Tên đăng nhập</dt><dd>{me.username || '—'}</dd>
+            <dt>Số CCCD</dt><dd>{me.cccd || '—'}</dd>
             <dt>SĐT</dt><dd>{me.phone}</dd>
             {me.role === 'HSSV' && <><dt>Lớp</dt><dd>{me.className}</dd><dt>Năm sinh</dt><dd>{me.birthYear}</dd></>}
             {me.role !== 'HSSV' && me.dept && <><dt>Khoa/Đơn vị</dt><dd>{me.dept}</dd></>}
           </dl>
-          <div className="muted">Ảnh chân dung, SĐT và CCCD có thể chỉnh sửa và gửi duyệt lại khi hồ sơ bị từ chối.</div>
+          <div className="muted">Tên đăng nhập không thể thay đổi sau khi tạo (BR-71). Ảnh chân dung, SĐT và CCCD có thể chỉnh sửa và gửi duyệt lại khi hồ sơ bị từ chối.</div>
           {me.status === 'Bị từ chối' && me.rejectReason && (
             <div className="error-banner">Lý do từ chối: {me.rejectReason}</div>
           )}
         </div>
 
         <div className="stack">
+          {me.mustChangePassword && (
+            <div className="notice warn">
+              <div className="notice-body">
+                <strong>Bắt buộc đổi mật khẩu tạm (BR-41)</strong>
+                Vui lòng đổi sang mật khẩu mới trước khi sử dụng Cài đặt tài khoản.
+              </div>
+            </div>
+          )}
           {me.status === 'Bị từ chối' && (BORROWER_ROLES as Role[]).includes(me.role) && (
             <ResubmitForm key={me.id} onDone={() => toast('Đã gửi lại hồ sơ, chờ duyệt', 'ok')} />
           )}
-          {(BORROWER_ROLES as Role[]).includes(me.role) || ['TT', 'PHT'].includes(me.role) ? (
-            <PasswordForm key={`pw-${me.id}`} onDone={() => toast('Đã đổi mật khẩu', 'ok')} changePassword={changePassword} />
+          {me.mustChangePassword ? (
+            <PasswordForm key={`pw-force-${me.id}`} onDone={() => toast('Đã đổi mật khẩu', 'ok')} changePassword={changePassword} />
           ) : (
-            <div className="card">
-              <div className="card-title">Đổi mật khẩu</div>
+            <div className="card stack">
+              <div className="card-title" style={{ marginBottom: 0 }}>Bảo mật & ảnh đại diện</div>
               <p className="muted" style={{ margin: 0 }}>
-                {me.role === 'AD'
-                  ? 'Admin đổi mật khẩu của mọi tài khoản tại Quản trị tài khoản. Thao tác được ghi vào nhật ký.'
-                  : 'Thủ thư và Phó hiệu trưởng có thể tự đổi mật khẩu tại đây.'}
+                Để tự đổi mật khẩu hoặc quản lý ảnh đại diện, vui lòng mở trang Cài đặt tài khoản (SCR-29).
               </p>
+              <div>
+                <Link className="btn btn-primary btn-sm" to="/cai-dat">
+                  ⚙ Mở Cài đặt
+                </Link>
+              </div>
             </div>
           )}
         </div>
@@ -58,39 +80,115 @@ export function ProfilePage() {
   );
 }
 
+// Cài đặt tài khoản (SCR-29, UC-26, BR-72): đổi mật khẩu và xem/quản lý ảnh đại diện.
+export function SettingsPage() {
+  const { me, changePassword } = useStore();
+  const toast = useToast();
+  if (!me) return null;
+  if (me.mustChangePassword) return <Navigate to="/ho-so" replace />;
+
+  const canShowAvatarSection =
+    (BORROWER_ROLES as Role[]).includes(me.role) && me.status === 'Đã duyệt';
+
+  return (
+    <>
+      <PageHeader title="Cài đặt tài khoản" />
+      <div className="two-col">
+        {canShowAvatarSection && (
+          <div className="card stack">
+            <div className="card-title" style={{ marginBottom: 0 }}>Ảnh đại diện</div>
+            <div className="avatar-pick">
+              {me.avatar ? (
+                <img src={me.avatar} alt={`Ảnh của ${me.name}`} />
+              ) : (
+                <span className="thumb" style={{ width: 72, height: 72 }} />
+              )}
+              <div>
+                <strong>{me.name}</strong>
+                <div className="muted">{ROLE_LABEL[me.role]} · @{me.username || '—'}</div>
+              </div>
+            </div>
+            <div className="hint-line">
+              Ảnh đại diện đang hiển thị là ảnh đã được duyệt.
+            </div>
+          </div>
+        )}
+
+        <PasswordForm
+          key={`settings-pw-${me.id}`}
+          onDone={() => toast('Đã đổi mật khẩu', 'ok')}
+          changePassword={changePassword}
+          showCancel
+        />
+      </div>
+    </>
+  );
+}
+
 function PasswordForm({
   changePassword,
   onDone,
+  showCancel = false,
 }: {
   changePassword: (o: string, n: string) => Promise<{ ok: boolean; error?: string }>;
   onDone: () => void;
+  showCancel?: boolean;
 }) {
   const [oldPw, setOld] = useState('');
   const [newPw, setNew] = useState('');
   const [conf, setConf] = useState('');
   const [errs, setErrs] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  const canSubmit = oldPw !== '' && newPw !== '' && conf !== '' && !busy;
+
+  const clearAll = () => {
+    setOld('');
+    setNew('');
+    setConf('');
+    setErrs({});
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const er: Record<string, string> = {};
     if (!oldPw) er.oldPw = 'Nhập mật khẩu cũ';
-    const p = validatePassword(newPw); if (p) er.newPw = p;
+    const p = validatePassword(newPw);
+    if (p) er.newPw = p;
+    else if (newPw === oldPw) er.newPw = 'Mật khẩu mới phải khác mật khẩu cũ (BR-72)';
     if (conf !== newPw) er.conf = 'Xác nhận mật khẩu không khớp';
     setErrs(er);
     if (Object.keys(er).length) return;
+    setBusy(true);
     const r = await changePassword(oldPw, newPw);
+    setBusy(false);
     if (!r.ok) return setErrs({ oldPw: r.error ?? 'Lỗi' });
-    setOld(''); setNew(''); setConf('');
+    clearAll();
     onDone();
   };
 
   return (
     <form className="card stack" onSubmit={submit} noValidate>
       <div className="card-title" style={{ marginBottom: 0 }}>Đổi mật khẩu</div>
-      <Field label="Mật khẩu cũ" required error={errs.oldPw}><PasswordInput value={oldPw} onChange={setOld} autoComplete="current-password" /></Field>
-      <Field label="Mật khẩu mới" required error={errs.newPw}><PasswordInput value={newPw} onChange={setNew} placeholder="Tối thiểu 8 ký tự, có cả chữ và số" autoComplete="new-password" /></Field>
-      <Field label="Xác nhận mật khẩu mới" required error={errs.conf}><PasswordInput value={conf} onChange={setConf} placeholder="Nhập lại mật khẩu" autoComplete="new-password" /></Field>
-      <Button type="submit">Lưu mật khẩu</Button>
+      <Field label="Mật khẩu cũ" required error={errs.oldPw}>
+        <PasswordInput value={oldPw} onChange={setOld} autoComplete="current-password" />
+      </Field>
+      <Field label="Mật khẩu mới" required error={errs.newPw} hint="Tối thiểu 8 ký tự, có cả chữ và số, khác mật khẩu cũ (BR-06, BR-72)">
+        <PasswordInput value={newPw} onChange={setNew} placeholder="Tối thiểu 8 ký tự, có cả chữ và số" autoComplete="new-password" />
+      </Field>
+      <Field label="Xác nhận mật khẩu mới" required error={errs.conf}>
+        <PasswordInput value={conf} onChange={setConf} placeholder="Nhập lại mật khẩu mới" autoComplete="new-password" />
+      </Field>
+      <div className={showCancel ? 'grid-2' : undefined}>
+        {showCancel && (
+          <Button type="button" variant="outline" onClick={clearAll}>
+            Hủy
+          </Button>
+        )}
+        <Button type="submit" disabled={!canSubmit}>
+          {busy ? 'Đang lưu…' : 'Lưu mật khẩu'}
+        </Button>
+      </div>
     </form>
   );
 }

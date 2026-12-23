@@ -18,6 +18,7 @@ export type AccountStatus = 'Chờ duyệt' | 'Đã duyệt' | 'Bị từ chối
 export interface User {
   id: string;
   name: string;
+  username: string;
   phone: string;
   cccd: string;
   password: string;
@@ -31,6 +32,8 @@ export interface User {
   consentAt: string;
   createdAt: string;
   mustChangePassword?: boolean;
+  passwordChangeFailures?: number;
+  passwordChangeLockedUntil?: string | null;
 }
 
 export interface Book {

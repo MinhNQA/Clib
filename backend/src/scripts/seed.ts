@@ -44,6 +44,8 @@ async function runSeed() {
       {
         legacyId: 'u-ad',
         name: 'Quản trị viên',
+        username: 'admin',
+        usernameLower: 'admin',
         phone: '0900000001',
         cccdHash: hashCccd('000000000001'),
         passwordHash: demoPasswordHash,
@@ -56,6 +58,8 @@ async function runSeed() {
       {
         legacyId: 'u-pht',
         name: 'Phó hiệu trưởng',
+        username: 'pht',
+        usernameLower: 'pht',
         phone: '0900000002',
         cccdHash: hashCccd('000000000002'),
         passwordHash: demoPasswordHash,
@@ -68,6 +72,8 @@ async function runSeed() {
       {
         legacyId: 'u-tt',
         name: 'Nguyễn Thị Hoa (Thủ thư)',
+        username: 'thuthu',
+        usernameLower: 'thuthu',
         phone: '0900000003',
         cccdHash: hashCccd('000000000003'),
         passwordHash: demoPasswordHash,
@@ -80,6 +86,8 @@ async function runSeed() {
       {
         legacyId: 'u-hssv-1',
         name: 'Nguyễn Văn An',
+        username: 'nguyenvanan',
+        usernameLower: 'nguyenvanan',
         phone: '0900000004',
         cccdHash: hashCccd('000000000004'),
         passwordHash: demoPasswordHash,
@@ -94,6 +102,8 @@ async function runSeed() {
       {
         legacyId: 'u-gv-1',
         name: 'Trần Minh Tuấn',
+        username: 'tranminhtuan',
+        usernameLower: 'tranminhtuan',
         phone: '0900000005',
         cccdHash: hashCccd('000000000005'),
         passwordHash: demoPasswordHash,
@@ -107,6 +117,8 @@ async function runSeed() {
       {
         legacyId: 'u-cb-1',
         name: 'Lê Thu Hà',
+        username: 'lethuha',
+        usernameLower: 'lethuha',
         phone: '0900000006',
         cccdHash: hashCccd('000000000006'),
         passwordHash: demoPasswordHash,
@@ -120,6 +132,8 @@ async function runSeed() {
       {
         legacyId: 'u-nv-1',
         name: 'Phạm Quốc Bảo',
+        username: 'phamquocbao',
+        usernameLower: 'phamquocbao',
         phone: '0900000007',
         cccdHash: hashCccd('000000000007'),
         passwordHash: demoPasswordHash,

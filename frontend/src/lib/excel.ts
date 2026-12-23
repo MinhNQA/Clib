@@ -17,6 +17,7 @@ import {
   validatePassword,
   validatePhone,
   validateReason,
+  validateUsername,
 } from './validation';
 
 export interface ImportRowError {
@@ -401,6 +402,7 @@ export async function exportAccountsExcelDemo(
       headerRow([
         'Mã tài khoản',
         'Họ tên',
+        'Tên đăng nhập',
         'Vai trò',
         'Lớp',
         'Năm sinh',
@@ -415,6 +417,7 @@ export async function exportAccountsExcelDemo(
       [
         '',
         'Nguyễn Minh Khôi',
+        'khoinm',
         'HSSV',
         'CNTT-K47',
         2005,
@@ -429,6 +432,7 @@ export async function exportAccountsExcelDemo(
       [
         '',
         'Trần Thu Trang',
+        'trangtt',
         'GV',
         '',
         '',
@@ -446,6 +450,7 @@ export async function exportAccountsExcelDemo(
       columns: [
         { width: 16 },
         { width: 26 },
+        { width: 20 },
         { width: 20 },
         { width: 14 },
         { width: 12 },
@@ -468,6 +473,7 @@ export async function exportAccountsExcelDemo(
     headerRow([
       'Mã tài khoản',
       'Họ tên',
+      'Tên đăng nhập',
       'Vai trò',
       'Lớp',
       'Năm sinh',
@@ -481,6 +487,7 @@ export async function exportAccountsExcelDemo(
     ...borrowers.map((u) => [
       u.id,
       u.name,
+      u.username ?? '',
       ROLE_LABEL[u.role],
       u.className ?? '',
       u.birthYear ?? '',
@@ -498,6 +505,7 @@ export async function exportAccountsExcelDemo(
     columns: [
       { width: 16 },
       { width: 26 },
+      { width: 20 },
       { width: 20 },
       { width: 14 },
       { width: 12 },
@@ -522,11 +530,12 @@ export async function importAccountsExcelDemo(
   }
 
   const hasName = hasHeader(headers, ['ho ten', 'ho va ten', 'ten', 'name']);
+  const hasUsername = hasHeader(headers, ['ten dang nhap', 'username', 'tai khoan']);
   const hasPhone = hasHeader(headers, ['sdt', 'so dien thoai', 'dien thoai', 'phone']);
   const hasRole = hasHeader(headers, ['vai tro', 'role']);
-  if (!hasName || !hasPhone || !hasRole) {
+  if (!hasName || !hasUsername || !hasPhone || !hasRole) {
     throw new Error(
-      'Thiếu cột bắt buộc trong tệp Excel (cần có: Họ tên, SĐT, Vai trò)'
+      'Thiếu cột bắt buộc trong tệp Excel (cần có: Họ tên, Tên đăng nhập, SĐT, Vai trò)'
     );
   }
 
@@ -539,6 +548,7 @@ export async function importAccountsExcelDemo(
   for (const { rowNumber, values } of rows) {
     const idRaw = pickField(values, ['ma tai khoan', 'ma', 'id']);
     const name = pickField(values, ['ho ten', 'ho va ten', 'ten', 'name']);
+    const username = pickField(values, ['ten dang nhap', 'username', 'tai khoan']).trim();
     const roleRaw = pickField(values, ['vai tro', 'role']);
     const className = pickField(values, ['lop', 'classname', 'class']);
     const birthYearRaw = pickField(values, ['nam sinh', 'birthyear']);
@@ -557,6 +567,14 @@ export async function importAccountsExcelDemo(
       skippedCount++;
       continue;
     }
+
+    const userErr = validateUsername(username);
+    if (userErr) {
+      errors.push({ row: rowNumber, message: userErr });
+      skippedCount++;
+      continue;
+    }
+    const usernameLower = username.toLowerCase();
 
     const phoneErr = validatePhone(phone);
     if (phoneErr) {
@@ -620,7 +638,10 @@ export async function importAccountsExcelDemo(
     let idx = idRaw ? nextUsers.findIndex((u) => u.id === idRaw) : -1;
     if (idx === -1) {
       idx = nextUsers.findIndex(
-        (u) => u.phone === phone || (cccd !== '' && u.cccd === cccd)
+        (u) =>
+          (u.username ?? '').toLowerCase() === usernameLower ||
+          u.phone === phone ||
+          (cccd !== '' && u.cccd === cccd)
       );
     }
 
@@ -690,6 +711,7 @@ export async function importAccountsExcelDemo(
     nextUsers.unshift({
       id: `U${Date.now()}_${rowNumber}`,
       name,
+      username,
       phone,
       cccd,
       password: finalPassword,

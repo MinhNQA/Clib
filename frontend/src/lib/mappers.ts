@@ -12,6 +12,7 @@ import type {
 export interface BackendUserDto {
   _id: string;
   name: string;
+  username?: string;
   phone: string;
   role: Role;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -109,6 +110,7 @@ export function mapUser(u: BackendUserDto): User {
   return {
     id: u._id,
     name: u.name,
+    username: u.username ?? '',
     phone: u.phone,
     cccd: '',
     password: '',

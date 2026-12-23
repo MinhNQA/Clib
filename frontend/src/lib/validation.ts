@@ -19,6 +19,14 @@ export function validatePhone(s: string): string | null {
   return null;
 }
 
+export function validateUsername(s: string): string | null {
+  const clean = s.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{3,29}$/.test(clean)) {
+    return 'Tên đăng nhập gồm 4–30 ký tự không dấu (chữ, số, ., _, -), bắt đầu bằng chữ hoặc số (BR-71)';
+  }
+  return null;
+}
+
 export function validateLoginIdentifier(s: string): string | null {
   if (/^\d{12}$/.test(s) || /^0\d{9}$/.test(s)) return null;
   return 'Nhập số CCCD (12 chữ số) hoặc SĐT (10 chữ số, bắt đầu bằng 0)';

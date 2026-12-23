@@ -208,6 +208,7 @@ interface Ctx {
   resetDemo: () => void;
   createInternalUser: (u: {
     name: string;
+    username: string;
     phone: string;
     cccd: string;
     role: Role;
@@ -232,6 +233,15 @@ function buildOpenCountMap(loans: Loan[]): Map<string, number> {
     }
   }
   return map;
+}
+
+function normalizeSavedUser(raw: User): User {
+  if (raw.username && raw.username.trim()) return raw;
+  const seed = SEED_USERS.find((s) => s.id === raw.id);
+  return {
+    ...raw,
+    username: seed?.username ?? raw.id.toLowerCase(),
+  };
 }
 
 function normalizeSavedBook(raw: Partial<Book> & { location?: string }, idx: number): Book {
@@ -272,7 +282,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const hydrated: State = saved
         ? {
             ...emptyState(),
-            users: saved.users && saved.users.length > 0 ? saved.users : SEED_USERS,
+            users:
+              saved.users && saved.users.length > 0
+                ? saved.users.map(normalizeSavedUser)
+                : SEED_USERS,
             books: saved.books ? saved.books.map(normalizeSavedBook) : SEED_BOOKS,
             loans: saved.loans ?? SEED_LOANS,
             notifications: saved.notifications ?? SEED_NOTIFICATIONS,
@@ -424,11 +437,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     refresh,
 
     login: async (identifier, password) => {
+      const clean = identifier.trim();
       if (APP_MODE === 'demo') {
+        const lower = clean.toLowerCase();
         const u = state.users.find(
-          (x) => (x.cccd === identifier || x.phone === identifier) && x.password === password
+          (x) => (x.username ?? '').toLowerCase() === lower && x.password === password
         );
-        if (!u) return { ok: false, error: 'Số CCCD / SĐT hoặc mật khẩu không đúng.' };
+        if (!u) return { ok: false, error: 'Tên đăng nhập hoặc mật khẩu không đúng.' };
         if (u.status === 'Bị khóa') return { ok: false, error: 'Tài khoản đã bị khóa.' };
         setMeUser(u);
         setState((prev) => ({ ...prev, sessionUserId: u.id }));
@@ -437,7 +452,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         const res = await api.post<{ data: { user: BackendUserDto } }>(
           '/auth/login',
-          { identifier, password }
+          { identifier: clean, password }
         );
         const user = mapUser(res.data.user);
         setMeUser(user);
@@ -463,7 +478,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     registerAccount: async (data) => {
+      const cleanUsername = data.username.trim();
       if (APP_MODE === 'demo') {
+        if (
+          state.users.some(
+            (u) => (u.username ?? '').toLowerCase() === cleanUsername.toLowerCase()
+          )
+        ) {
+          return {
+            ok: false,
+            error: 'Tên đăng nhập đã được sử dụng.',
+          };
+        }
         const dup = state.users.some(
           (u) => u.phone === data.phone || u.cccd === data.cccd
         );
@@ -478,6 +504,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const newUser: User = {
           id: newId,
           name: data.name,
+          username: cleanUsername,
           phone: data.phone,
           cccd: data.cccd,
           password: data.password,
@@ -511,6 +538,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         const res = await api.post<{ data: BackendUserDto }>('/auth/register', {
           name: data.name,
+          username: cleanUsername,
           phone: data.phone,
           cccd: data.cccd,
           password: data.password,
@@ -944,19 +972,69 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     changePassword: async (oldPw, newPw) => {
       if (APP_MODE === 'demo') {
         if (!meUser) return { ok: false, error: 'Chưa đăng nhập.' };
+        const nowMs = Date.now();
+        if (
+          meUser.passwordChangeLockedUntil &&
+          new Date(meUser.passwordChangeLockedUntil).getTime() > nowMs
+        ) {
+          return {
+            ok: false,
+            error:
+              'Bạn đã nhập sai mật khẩu cũ 5 lần liên tiếp. Chức năng đổi mật khẩu tạm khóa 15 phút.',
+          };
+        }
         if (meUser.password !== oldPw) {
-          return { ok: false, error: 'Mật khẩu cũ không đúng.' };
+          const nextFailures = (meUser.passwordChangeFailures ?? 0) + 1;
+          const lockedUntil =
+            nextFailures >= 5
+              ? new Date(nowMs + 15 * 60 * 1000).toISOString()
+              : null;
+          const failedUser: User = {
+            ...meUser,
+            passwordChangeFailures: nextFailures >= 5 ? 0 : nextFailures,
+            passwordChangeLockedUntil: lockedUntil,
+          };
+          setMeUser(failedUser);
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.map((u) => (u.id === meUser.id ? failedUser : u)),
+          }));
+          return {
+            ok: false,
+            error: lockedUntil
+              ? 'Bạn đã nhập sai mật khẩu cũ 5 lần liên tiếp. Chức năng đổi mật khẩu tạm khóa 15 phút.'
+              : 'Mật khẩu cũ không đúng.',
+          };
+        }
+        if (newPw === oldPw) {
+          return {
+            ok: false,
+            error: 'Mật khẩu mới phải khác mật khẩu cũ (BR-72).',
+          };
         }
         const nowIso = `${state.today}T10:00:00`;
         const updatedMe: User = {
           ...meUser,
           password: newPw,
           mustChangePassword: false,
+          passwordChangeFailures: 0,
+          passwordChangeLockedUntil: null,
         };
         setMeUser(updatedMe);
         setState((prev) => ({
           ...prev,
           users: prev.users.map((u) => (u.id === meUser.id ? updatedMe : u)),
+          notifications: [
+            {
+              id: `N${Date.now()}`,
+              userId: meUser.id,
+              text: 'Mật khẩu của bạn vừa được thay đổi. Nếu không phải bạn, hãy liên hệ Thủ thư ngay.',
+              createdAt: nowIso,
+              read: false,
+              target: 'account',
+            },
+            ...prev.notifications,
+          ],
           logs: [
             {
               id: `L${Date.now()}`,
@@ -1626,7 +1704,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     createInternalUser: async (u) => {
+      const cleanUsername = u.username.trim();
       if (APP_MODE === 'demo') {
+        if (
+          state.users.some(
+            (x) => (x.username ?? '').toLowerCase() === cleanUsername.toLowerCase()
+          )
+        ) {
+          return { ok: false, error: 'Tên đăng nhập đã được sử dụng.' };
+        }
         const dup = state.users.some(
           (x) => x.phone === u.phone || x.cccd === u.cccd
         );
@@ -1640,6 +1726,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const newUser: User = {
           id: `U${Date.now()}`,
           name: u.name.trim(),
+          username: cleanUsername,
           phone: u.phone.trim(),
           cccd: u.cccd.trim(),
           password: 'tam1234',
@@ -1670,6 +1757,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return runMutation(async () => {
         await api.post('/admin/users', {
           name: u.name,
+          username: cleanUsername,
           phone: u.phone,
           cccd: u.cccd,
           password: 'tam1234',

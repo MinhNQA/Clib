@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { UserModel, Role, AccountStatus, BorrowerRole } from './user.model.js';
 import { Errors } from '../../shared/errors.js';
-import { hashCccd } from '../auth/auth.service.js';
+import { hashCccd, USERNAME_REGEX } from '../auth/auth.service.js';
 import { auditService } from '../audit/audit.service.js';
 import { AuditEventModel } from '../audit/audit.model.js';
 import { notificationService } from '../notifications/notification.service.js';
@@ -245,6 +245,7 @@ export const accountsService = {
     const columns: ExcelColumnDef[] = [
       { header: 'Mã tài khoản', key: 'id', width: 26 },
       { header: 'Họ tên', key: 'name', width: 26 },
+      { header: 'Tên đăng nhập', key: 'username', width: 20 },
       { header: 'Vai trò', key: 'role', width: 22 },
       { header: 'Lớp', key: 'className', width: 16 },
       { header: 'Năm sinh', key: 'birthYear', width: 12 },
@@ -262,6 +263,7 @@ export const accountsService = {
         {
           id: '',
           name: 'Nguyễn Minh Khôi',
+          username: 'khoinm',
           role: 'HSSV',
           className: 'CNTT-K47',
           birthYear: 2005,
@@ -276,6 +278,7 @@ export const accountsService = {
         {
           id: '',
           name: 'Trần Thu Trang',
+          username: 'trangtt',
           role: 'GV',
           className: '',
           birthYear: '',
@@ -306,6 +309,7 @@ export const accountsService = {
     const rows = users.map((u) => ({
       id: String(u._id),
       name: u.name,
+      username: u.username ?? '',
       role: ROLE_TO_VI[u.role as Role] ?? u.role,
       className: u.className ?? '',
       birthYear: u.birthYear ?? '',
@@ -341,11 +345,12 @@ export const accountsService = {
     }
 
     const hasName = hasHeader(headers, ['ho ten', 'ho va ten', 'ten', 'name']);
+    const hasUsername = hasHeader(headers, ['ten dang nhap', 'username', 'tai khoan']);
     const hasPhone = hasHeader(headers, ['sdt', 'so dien thoai', 'dien thoai', 'phone']);
     const hasRole = hasHeader(headers, ['vai tro', 'role']);
-    if (!hasName || !hasPhone || !hasRole) {
+    if (!hasName || !hasUsername || !hasPhone || !hasRole) {
       throw Errors.validation(
-        'Thiếu cột bắt buộc trong tệp Excel (cần có: Họ tên, SĐT, Vai trò)'
+        'Thiếu cột bắt buộc trong tệp Excel (cần có: Họ tên, Tên đăng nhập, SĐT, Vai trò)'
       );
     }
 
@@ -358,6 +363,7 @@ export const accountsService = {
     for (const { rowNumber, values } of rows) {
       const idRaw = pickField(values, ['ma tai khoan', 'ma', 'id']);
       const name = pickField(values, ['ho ten', 'ho va ten', 'ten', 'name']);
+      const username = pickField(values, ['ten dang nhap', 'username', 'tai khoan']).trim();
       const roleRaw = pickField(values, ['vai tro', 'role']);
       const className = pickField(values, ['lop', 'classname', 'class']);
       const birthYearRaw = pickField(values, ['nam sinh', 'birthyear']);
@@ -375,6 +381,16 @@ export const accountsService = {
         skippedCount++;
         continue;
       }
+
+      if (!USERNAME_REGEX.test(username)) {
+        errors.push({
+          row: rowNumber,
+          message: 'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)',
+        });
+        skippedCount++;
+        continue;
+      }
+      const usernameLower = username.toLowerCase();
 
       if (!/^0\d{9}$/.test(phone)) {
         errors.push({ row: rowNumber, message: 'SĐT phải gồm 10 chữ số, bắt đầu bằng 0' });
@@ -447,9 +463,9 @@ export const accountsService = {
         }
       }
       if (!existing) {
-        existing = await UserModel.findOne({
-          $or: cccdHash ? [{ phone }, { cccdHash }] : [{ phone }],
-        });
+        const lookupOr: Record<string, unknown>[] = [{ usernameLower }, { phone }];
+        if (cccdHash) lookupOr.push({ cccdHash });
+        existing = await UserModel.findOne({ $or: lookupOr });
       }
 
       if (existing) {
@@ -528,6 +544,8 @@ export const accountsService = {
       const passwordHash = await bcrypt.hash(rawPassword, 10);
       await UserModel.create({
         name,
+        username,
+        usernameLower,
         phone,
         cccdHash,
         passwordHash,
@@ -540,6 +558,7 @@ export const accountsService = {
         rejectReason: status === 'REJECTED' ? rejectReason.trim() : undefined,
         consentAt: new Date(),
         mustChangePassword,
+        sessionVersion: 0,
       });
       createdCount++;
     }
@@ -565,6 +584,7 @@ export const accountsService = {
   async adminCreateUser(
     input: {
       name: string;
+      username: string;
       phone: string;
       cccd: string;
       password: string;
@@ -574,6 +594,18 @@ export const accountsService = {
     },
     actorId: string
   ) {
+    const cleanUsername = input.username.trim();
+    if (!USERNAME_REGEX.test(cleanUsername)) {
+      throw Errors.validation(
+        'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)'
+      );
+    }
+    const usernameLower = cleanUsername.toLowerCase();
+    const existingUsername = await UserModel.findOne({ usernameLower }).lean();
+    if (existingUsername) {
+      throw Errors.conflict('USERNAME_ALREADY_EXISTS', 'Tên đăng nhập đã được sử dụng');
+    }
+
     const cccdHash = hashCccd(input.cccd);
     const existing = await UserModel.findOne({
       $or: [{ phone: input.phone }, { cccdHash }],
@@ -585,6 +617,8 @@ export const accountsService = {
     const passwordHash = await bcrypt.hash(input.password, 10);
     const user = await UserModel.create({
       name: input.name,
+      username: cleanUsername,
+      usernameLower,
       phone: input.phone,
       cccdHash,
       passwordHash,
@@ -595,6 +629,7 @@ export const accountsService = {
       department: input.department,
       consentAt: new Date(),
       mustChangePassword: true,
+      sessionVersion: 0,
     });
 
     await auditService.log({

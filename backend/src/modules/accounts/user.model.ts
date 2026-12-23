@@ -7,6 +7,8 @@ export type AccountStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 export interface IUser extends Document {
   legacyId?: string;
   name: string;
+  username: string;
+  usernameLower: string;
   phone: string;
   cccdHash: string;
   passwordHash: string;
@@ -20,6 +22,9 @@ export interface IUser extends Document {
   rejectReason?: string;
   consentAt: Date;
   mustChangePassword: boolean;
+  sessionVersion: number;
+  passwordChangeFailures: number;
+  passwordChangeLockedUntil?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -28,6 +33,8 @@ const userSchema = new Schema<IUser>(
   {
     legacyId: { type: String, index: true, sparse: true },
     name: { type: String, required: true, trim: true },
+    username: { type: String, required: true, trim: true },
+    usernameLower: { type: String, required: true, unique: true, lowercase: true, trim: true },
     phone: { type: String, required: true, unique: true, trim: true },
     cccdHash: { type: String, required: true, unique: true },
     passwordHash: { type: String, required: true },
@@ -50,6 +57,9 @@ const userSchema = new Schema<IUser>(
     rejectReason: { type: String, trim: true },
     consentAt: { type: Date, required: true, default: () => new Date() },
     mustChangePassword: { type: Boolean, default: false },
+    sessionVersion: { type: Number, default: 0, required: true },
+    passwordChangeFailures: { type: Number, default: 0, required: true },
+    passwordChangeLockedUntil: { type: Date, default: null },
   },
   { timestamps: true }
 );
