@@ -191,7 +191,16 @@ function LogTableFiltered({ rows }: { rows: ReturnType<typeof useStore>['state']
 const INTERNAL: Role[] = ['TT', 'PHT', 'AD'];
 
 export function PermissionsPage() {
-  const { state, me, createInternalUser, setRole, adminSetPassword, setAccountLock } = useStore();
+  const {
+    state,
+    me,
+    createInternalUser,
+    setRole,
+    adminSetPassword,
+    setAccountLock,
+    addHoliday,
+    deleteHoliday,
+  } = useStore();
   const toast = useToast();
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -203,6 +212,10 @@ export function PermissionsPage() {
   const [newPw, setNewPw] = useState('');
   const [confPw, setConfPw] = useState('');
   const [pwErr, setPwErr] = useState<Record<string, string>>({});
+  const [holidayDate, setHolidayDate] = useState('');
+  const [holidayName, setHolidayName] = useState('');
+  const [holidayBusy, setHolidayBusy] = useState(false);
+  const [holidayErr, setHolidayErr] = useState<string | null>(null);
 
   const rows = useMemo(
     () =>
@@ -250,6 +263,44 @@ export function PermissionsPage() {
     setPwFor(null);
   };
 
+  const handleAddHoliday = async (e: FormEvent) => {
+    e.preventDefault();
+    setHolidayErr(null);
+    if (!holidayDate) {
+      setHolidayErr('Vui lòng chọn ngày nghỉ.');
+      return;
+    }
+    if (!holidayName.trim()) {
+      setHolidayErr('Vui lòng nhập tên ngày nghỉ.');
+      return;
+    }
+    setHolidayBusy(true);
+    const r = await addHoliday(holidayDate, holidayName.trim());
+    setHolidayBusy(false);
+    if (!r.ok) {
+      setHolidayErr(r.error ?? 'Không thể thêm ngày nghỉ.');
+      return;
+    }
+    setHolidayDate('');
+    setHolidayName('');
+    toast('Đã thêm ngày nghỉ lễ', 'ok');
+  };
+
+  const handleDeleteHoliday = async (id: string, name: string) => {
+    setHolidayBusy(true);
+    const r = await deleteHoliday(id);
+    setHolidayBusy(false);
+    toast(
+      r.ok ? `Đã xóa ngày nghỉ "${name}"` : r.error ?? 'Không thể xóa ngày nghỉ',
+      r.ok ? 'ok' : 'error'
+    );
+  };
+
+  const sortedHolidays = useMemo(
+    () => [...state.holidays].sort((a, b) => a.date.localeCompare(b.date)),
+    [state.holidays]
+  );
+
   return (
     <>
       <PageHeader
@@ -282,6 +333,81 @@ export function PermissionsPage() {
           </table>
         </div>
         <Pager page={page} pages={pages} onChange={setPage} />
+      </div>
+
+      <div className="card stack">
+        <div className="card-title" style={{ marginBottom: 0 }}>
+          <span>Cấu hình ngày nghỉ (BR-66)</span>
+          <Badge>{sortedHolidays.length} ngày</Badge>
+        </div>
+        <div className="hint-line">
+          Hạn trả sách rơi vào cuối tuần hoặc các ngày nghỉ lễ được cấu hình dưới đây sẽ tự động dời sang ngày làm việc kế tiếp.
+        </div>
+        <form className="toolbar" onSubmit={handleAddHoliday} noValidate>
+          <input
+            type="date"
+            aria-label="Ngày nghỉ"
+            value={holidayDate}
+            onChange={(e) => {
+              setHolidayDate(e.target.value);
+              if (holidayErr) setHolidayErr(null);
+            }}
+          />
+          <input
+            className="search"
+            maxLength={100}
+            placeholder="Tên ngày nghỉ (VD: Ngày Giải phóng miền Nam 30/4)…"
+            value={holidayName}
+            onChange={(e) => {
+              setHolidayName(e.target.value);
+              if (holidayErr) setHolidayErr(null);
+            }}
+          />
+          <Button type="submit" disabled={holidayBusy}>
+            {holidayBusy ? 'Đang lưu…' : '+ Thêm ngày nghỉ'}
+          </Button>
+        </form>
+        {holidayErr && (
+          <div className="error-banner" role="alert">
+            {holidayErr}
+          </div>
+        )}
+        {sortedHolidays.length === 0 ? (
+          <Empty
+            title="Chưa cấu hình ngày nghỉ nào"
+            hint="Thêm ngày nghỉ lễ để hệ thống tự động tính hạn trả sách chính xác."
+          />
+        ) : (
+          <div className="table-wrap">
+            <table style={{ minWidth: 420 }}>
+              <thead>
+                <tr>
+                  <th>Ngày</th>
+                  <th>Tên ngày nghỉ</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedHolidays.map((h) => (
+                  <tr key={h.id}>
+                    <td><strong>{fmtDate(h.date)}</strong></td>
+                    <td>{h.name}</td>
+                    <td className="actions">
+                      <Button
+                        variant="outline"
+                        className="btn-sm"
+                        disabled={holidayBusy}
+                        onClick={() => handleDeleteHoliday(h.id, h.name)}
+                      >
+                        🗑 Xóa
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <CreateInternal open={create} onClose={() => setCreate(false)} onSave={createInternalUser} />

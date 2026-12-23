@@ -84,6 +84,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-off
 .topbar .clock strong { font-size: 20px; display: block; }
 .topbar .clock span { font-size: 12px; color: var(--ink-2); }
 .icon-btn { width: 40px; height: 40px; border-radius: 10px; border: 0; background: #f0f0f2; position: relative; display: grid; place-items: center; font-size: 18px; }
+.mobile-logout-btn { display: none; }
 .bell-dot { position: absolute; top: -4px; right: -4px; background: #d6342c; color: #fff; border-radius: 999px; font-size: 11px; min-width: 18px; height: 18px; display: grid; place-items: center; padding: 0 4px; }
 .content { min-width: 0; padding: var(--pad); display: grid; gap: 20px; align-content: start; }
 .content > * { min-width: 0; max-width: 100%; }
@@ -209,8 +210,8 @@ input::placeholder, textarea::placeholder { color: #999; opacity: .72; }
 .disabled-reason { font-size: 12px; color: var(--danger-ink); margin-top: 4px; }
 
 /* ---------- Demo & tiện ích ---------- */
-.demo-fab { position: fixed; left: 14px; bottom: 14px; z-index: 150; background: #fff; border: 1px dashed #444; border-radius: 999px; padding: 8px 14px; font-weight: 600; font-size: 13px; }
-.demo-panel { position: fixed; left: 14px; bottom: 14px; width: 300px; z-index: 150; background: #fff; border: 1px dashed #444; border-radius: 12px; padding: 14px; display: grid; gap: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.demo-fab { position: fixed; right: 14px; bottom: 14px; z-index: 150; background: #fff; border: 1px dashed #444; border-radius: 999px; padding: 8px 14px; font-weight: 600; font-size: 13px; }
+.demo-panel { position: fixed; right: 14px; bottom: 14px; width: 300px; z-index: 150; background: #fff; border: 1px dashed #444; border-radius: 12px; padding: 14px; display: grid; gap: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
 .demo-panel-head { display: flex; justify-content: space-between; align-items: center; }
 
 /* ---------- Responsive (≥ 360px) ---------- */
@@ -225,6 +226,7 @@ input::placeholder, textarea::placeholder { color: #999; opacity: .72; }
   .nav { display: flex; padding: 8px; }
   .nav-item { white-space: nowrap; font-size: 14px; padding: 8px 10px; }
   .sidebar-foot { display: none; }
+  .mobile-logout-btn { display: grid; }
   .auth { grid-template-columns: 1fr; }
   .auth-brand { min-height: 160px; padding: 24px; }
   .auth-brand .logo-big { font-size: 40px; }

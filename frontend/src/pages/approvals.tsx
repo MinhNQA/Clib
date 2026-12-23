@@ -3,12 +3,12 @@ import { useSearchParams } from 'react-router-dom';
 import { useStore, available, isOverdue, lateDays, userHasOverdue, userOpenLoans } from '../store/store';
 import type { Book, Loan, User } from '../types';
 import { BORROWER_ROLES, OPEN_LOAN_STATUSES, ROLE_LABEL } from '../types';
-import { Badge, Button, Dialog, Empty, PAGE_SIZE, PageHeader, Pager, ReasonInput, Tabs } from '../components/ui';
+import { Badge, Button, Dialog, Empty, Field, PAGE_SIZE, PageHeader, Pager, PasswordInput, ReasonInput, Tabs } from '../components/ui';
 import { ExcelImportDialog } from '../components/ExcelImportDialog';
 import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
 import { maskCCCD, normalize } from '../lib/text';
-import { validateReason } from '../lib/validation';
+import { validatePassword, validateReason } from '../lib/validation';
 import { borrowBlockReason, loanStatusBadge } from './borrower';
 
 type TabKey = 'borrow' | 'borrowing' | 'return' | 'overdue' | 'history';
@@ -16,7 +16,7 @@ const VALID_TABS: TabKey[] = ['borrow', 'borrowing', 'return', 'overdue', 'histo
 
 // ---------- Phê duyệt mượn trả (SCR-22 / SCR-22a) — Thủ thư ----------
 export function ApprovalsPage() {
-  const { state, approveLoan, rejectLoan, approveReturn, rejectReturn } = useStore();
+  const { state, approveLoan, rejectLoan, approveReturn, rejectReturn, createDirectReturn } = useStore();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const rawTab = params.get('tab') as TabKey | null;
@@ -33,6 +33,8 @@ export function ApprovalsPage() {
   const [mode, setMode] = useState<'view' | 'reject'>('view');
   const [reason, setReason] = useState('');
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [directReturnPick, setDirectReturnPick] = useState<Loan | null>(null);
+  const [directReturnBusy, setDirectReturnBusy] = useState(false);
 
   const userOf = (uid: string) => state.users.find((u) => u.id === uid);
   const isBorrowTab = tab === 'borrow';
@@ -95,6 +97,21 @@ export function ApprovalsPage() {
     setSel(new Set());
     setBulkOpen(false);
     toast(`Đã phê duyệt ${n} yêu cầu`, 'ok');
+  };
+
+  const doDirectReturn = async () => {
+    if (!directReturnPick) return;
+    setDirectReturnBusy(true);
+    const r = await createDirectReturn(directReturnPick.id);
+    setDirectReturnBusy(false);
+    toast(
+      r.ok ? 'Đã ghi nhận trả sách tại quầy' : r.error ?? 'Lỗi',
+      r.ok ? 'ok' : 'error'
+    );
+    if (r.ok) {
+      setDirectReturnPick(null);
+      if (open?.id === directReturnPick.id) setOpen(null);
+    }
   };
 
   const toggle = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -172,9 +189,30 @@ export function ApprovalsPage() {
                             <Button variant="outline" className="btn-sm" onClick={() => { setOpen(l); setMode('reject'); setReason(''); }}>✕ Từ chối</Button>
                           </>
                         ) : tab === 'borrowing' ? (
-                          loanStatusBadge(state, l)
+                          <>
+                            {loanStatusBadge(state, l)}{' '}
+                            {l.status === 'Đang mượn' && (
+                              <Button
+                                variant="outline"
+                                className="btn-sm"
+                                onClick={() => setDirectReturnPick(l)}
+                              >
+                                ↺ Ghi nhận trả
+                              </Button>
+                            )}
+                          </>
                         ) : tab === 'overdue' ? (
-                          <span className="muted">Liên hệ người mượn</span>
+                          l.status === 'Đang mượn' ? (
+                            <Button
+                              variant="outline"
+                              className="btn-sm"
+                              onClick={() => setDirectReturnPick(l)}
+                            >
+                              ↺ Ghi nhận trả
+                            </Button>
+                          ) : (
+                            <span className="muted">Đang chờ duyệt trả</span>
+                          )
                         ) : (
                           <Badge>{l.status}</Badge>
                         )}
@@ -240,6 +278,54 @@ export function ApprovalsPage() {
       >
         <p>Các yêu cầu được chọn sẽ được xử lý và người mượn sẽ nhận thông báo.</p>
       </Dialog>
+
+      <Dialog
+        open={!!directReturnPick}
+        title="Ghi nhận trả sách tại quầy?"
+        onClose={() => {
+          if (!directReturnBusy) setDirectReturnPick(null);
+        }}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              disabled={directReturnBusy}
+              onClick={() => setDirectReturnPick(null)}
+            >
+              Hủy
+            </Button>
+            <Button disabled={directReturnBusy} onClick={doDirectReturn}>
+              {directReturnBusy ? 'Đang xử lý…' : '✓ Xác nhận trả sách'}
+            </Button>
+          </>
+        }
+      >
+        {directReturnPick && userOf(directReturnPick.userId) && (
+          <div className="stack">
+            <p style={{ margin: 0 }}>
+              Xác nhận đã nhận lại sách trực tiếp tại quầy từ người mượn?
+            </p>
+            <dl className="detail-grid">
+              <dt>Người mượn</dt>
+              <dd>{userOf(directReturnPick.userId)!.name}</dd>
+              <dt>Tên sách</dt>
+              <dd>{directReturnPick.bookTitle}</dd>
+              <dt>Cột</dt>
+              <dd>{directReturnPick.bookLocation}</dd>
+              <dt>Hạn trả</dt>
+              <dd>{fmtDate(directReturnPick.dueDate)}</dd>
+              {lateDays(state, directReturnPick) > 0 && (
+                <>
+                  <dt>Số ngày trễ</dt>
+                  <dd className="warn-text">
+                    {lateDays(state, directReturnPick)} ngày
+                  </dd>
+                </>
+              )}
+            </dl>
+          </div>
+        )}
+      </Dialog>
     </>
   );
 }
@@ -263,6 +349,7 @@ export function MembersPage({
     exportAccountsExcel,
     importAccountsExcel,
     createLoanForBorrower,
+    librarianResetPassword,
   } = useStore();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
@@ -295,6 +382,14 @@ export function MembersPage({
   const [borrowTarget, setBorrowTarget] = useState<User | null>(null);
   const [bookQuery, setBookQuery] = useState('');
   const [borrowBusyId, setBorrowBusyId] = useState<string | null>(null);
+  const [resetTarget, setResetTarget] = useState<User | null>(null);
+  const [resetVerified, setResetVerified] = useState(false);
+  const [resetPw, setResetPw] = useState('');
+  const [resetConf, setResetConf] = useState('');
+  const [resetErrs, setResetErrs] = useState<Record<string, string>>({});
+  const [resetBusy, setResetBusy] = useState(false);
+
+  const canExcelMembers = canApprove || canBorrowForMember;
 
   const members = state.users.filter((u) => u.role !== 'AD' && u.role !== 'PHT' && u.role !== 'TT');
   const avatarRequests = members.filter(
@@ -441,12 +536,44 @@ export function MembersPage({
     }
   };
 
+  const openResetPassword = (u: User) => {
+    setResetTarget(u);
+    setResetVerified(false);
+    setResetPw('');
+    setResetConf('');
+    setResetErrs({});
+  };
+
+  const submitResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    const er: Record<string, string> = {};
+    if (!resetVerified) {
+      er.verified = 'Cần xác nhận đã xác minh danh tính người mượn trực tiếp.';
+    }
+    const pErr = validatePassword(resetPw);
+    if (pErr) er.pw = pErr;
+    if (resetConf !== resetPw) er.conf = 'Mật khẩu xác nhận không khớp';
+    setResetErrs(er);
+    if (Object.keys(er).length) return;
+
+    setResetBusy(true);
+    const r = await librarianResetPassword(resetTarget.id, resetPw);
+    setResetBusy(false);
+    if (!r.ok) {
+      setResetErrs({ form: r.error ?? 'Không thể đặt lại mật khẩu' });
+      return;
+    }
+    toast(`Đã đặt lại mật khẩu tạm cho ${resetTarget.name}. Người mượn sẽ phải đổi mật khẩu khi đăng nhập.`, 'ok');
+    setResetTarget(null);
+  };
+
   return (
     <>
       <PageHeader
         title={canApprove ? 'Quản lý thành viên' : 'Thành viên'}
         actions={
-          canApprove && (
+          (showBulkCheck || canExcelMembers) && (
             <>
               {showBulkCheck && (
                 <Button
@@ -460,12 +587,16 @@ export function MembersPage({
                   ✕ Từ chối hàng loạt ({sel.size})
                 </Button>
               )}
-              <Button variant="outline" disabled={exportBusy} onClick={handleExport}>
-                {exportBusy ? 'Đang xuất…' : '⬇ Xuất Excel'}
-              </Button>
-              <Button variant="outline" onClick={() => setImportOpen(true)}>
-                ⬆ Nhập Excel
-              </Button>
+              {canExcelMembers && (
+                <>
+                  <Button variant="outline" disabled={exportBusy} onClick={handleExport}>
+                    {exportBusy ? 'Đang xuất…' : '⬇ Xuất Excel'}
+                  </Button>
+                  <Button variant="outline" onClick={() => setImportOpen(true)}>
+                    ⬆ Nhập Excel
+                  </Button>
+                </>
+              )}
             </>
           )
         }
@@ -615,6 +746,19 @@ export function MembersPage({
                             }}
                           >
                             📖 Mượn sách
+                          </Button>{' '}
+                          <Button
+                            variant="outline"
+                            className="btn-sm"
+                            disabled={u.status === 'Bị khóa'}
+                            title={
+                              u.status === 'Bị khóa'
+                                ? 'Không thể đặt lại mật khẩu cho tài khoản đang bị khóa'
+                                : 'Đặt lại mật khẩu tạm cho người mượn (UC-17)'
+                            }
+                            onClick={() => openResetPassword(u)}
+                          >
+                            🔑 Đặt lại MK
                           </Button>{' '}
                         </>
                       )}
@@ -834,11 +978,100 @@ export function MembersPage({
         open={importOpen}
         title="Nhập tài khoản từ Excel"
         description="Tải lên tệp .xlsx để thêm mới hoặc cập nhật tài khoản người mượn (HSSV, CB, NV, GV)."
-        columnsHint="Mã tài khoản (tùy chọn), Họ tên*, Tên đăng nhập*, Vai trò*, Lớp/Năm sinh (HSSV) hoặc Khoa/Đơn vị (CB/NV/GV), SĐT*, Số CCCD* (khi tạo mới), Trạng thái, Lý do từ chối, Mật khẩu"
+        columnsHint="Mã tài khoản (tùy chọn), Họ tên*, Tên đăng nhập*, Vai trò*, Lớp/Năm sinh (HSSV) hoặc Khoa/Đơn vị (CB/NV/GV), SĐT*, Số CCCD* (khi tạo mới), Trạng thái, Lý do từ chối"
+        maxSizeMB={5}
         onClose={() => setImportOpen(false)}
         onDownloadTemplate={() => exportAccountsExcel({ template: true })}
         onImport={(file) => importAccountsExcel(file)}
       />
+
+      <Dialog
+        open={!!resetTarget}
+        title={`Đặt lại mật khẩu — ${resetTarget?.name ?? ''}`}
+        onClose={() => {
+          if (!resetBusy) setResetTarget(null);
+        }}
+        footer={null}
+      >
+        {resetTarget && (
+          <form className="stack" onSubmit={submitResetPassword} noValidate>
+            {resetErrs.form && (
+              <div className="error-banner" role="alert">
+                {resetErrs.form}
+              </div>
+            )}
+            <div className="notice warn">
+              <div className="notice-body">
+                <strong>Xác minh danh tính bắt buộc (UC-17)</strong>
+                Mật khẩu mới là mật khẩu tạm; người mượn sẽ bắt buộc đổi mật khẩu ngay sau khi đăng nhập (BR-41).
+              </div>
+            </div>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={resetVerified}
+                onChange={(e) => {
+                  setResetVerified(e.target.checked);
+                  if (resetErrs.verified) {
+                    setResetErrs((s) => {
+                      const next = { ...s };
+                      delete next.verified;
+                      return next;
+                    });
+                  }
+                }}
+              />
+              <span>
+                Tôi đã xác minh danh tính người mượn trực tiếp qua CCCD/thẻ{' '}
+                <span className="req">*</span>
+              </span>
+            </label>
+            {resetErrs.verified && (
+              <div className="field-msg" role="alert">
+                {resetErrs.verified}
+              </div>
+            )}
+            <Field
+              label="Mật khẩu mới (tạm)"
+              required
+              error={resetErrs.pw}
+              hint="Tối thiểu 8 ký tự, có cả chữ và số (BR-06)"
+            >
+              <PasswordInput
+                value={resetPw}
+                onChange={setResetPw}
+                placeholder="Nhập mật khẩu tạm mới"
+                autoComplete="new-password"
+              />
+            </Field>
+            <Field
+              label="Xác nhận mật khẩu mới"
+              required
+              error={resetErrs.conf}
+            >
+              <PasswordInput
+                value={resetConf}
+                onChange={setResetConf}
+                placeholder="Nhập lại mật khẩu tạm"
+                autoComplete="new-password"
+              />
+            </Field>
+            <div className="grid-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={resetBusy}
+                onClick={() => setResetTarget(null)}
+              >
+                Hủy
+              </Button>
+              <Button type="submit" disabled={resetBusy || !resetVerified}>
+                {resetBusy ? 'Đang xử lý…' : 'Xác nhận đặt lại'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
 
       <Dialog
         open={!!borrowTarget}

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/validate.js';
-import { uploadExcelSingle } from '../../middleware/upload.js';
+import { uploadMemberExcelSingle } from '../../middleware/upload.js';
 import { accountsController } from './accounts.controller.js';
 
 export const accountsRouter = Router();
@@ -31,6 +31,13 @@ const bulkReviewSchema = z.object({
   }),
 });
 
+const librarianResetPasswordSchema = z.object({
+  body: z.object({
+    newPassword: strongPasswordSchema,
+    identityVerified: z.literal(true),
+  }),
+});
+
 const adminCreateSchema = z.object({
   body: z.object({
     name: z.string().trim().min(2).max(100),
@@ -42,7 +49,7 @@ const adminCreateSchema = z.object({
         'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)'
       ),
     phone: z.string().trim().min(8),
-    cccd: z.string().trim().min(9),
+    cccd: z.string().trim().optional(),
     password: strongPasswordSchema,
     role: z.enum(['HSSV', 'CB', 'NV', 'GV', 'TT', 'PHT', 'AD']),
     className: z.string().optional(),
@@ -67,15 +74,28 @@ accountsRouter.get(
 accountsRouter.get(
   '/staff/accounts/export',
   authenticate,
-  authorize('PHT', 'AD'),
+  authorize('TT', 'PHT', 'AD'),
   accountsController.exportExcel
+);
+accountsRouter.post(
+  '/staff/accounts/import/preview',
+  authenticate,
+  authorize('TT', 'PHT', 'AD'),
+  uploadMemberExcelSingle,
+  accountsController.previewImportExcel
 );
 accountsRouter.post(
   '/staff/accounts/import',
   authenticate,
-  authorize('PHT', 'AD'),
-  uploadExcelSingle,
+  authorize('TT', 'PHT', 'AD'),
+  uploadMemberExcelSingle,
   accountsController.importExcel
+);
+accountsRouter.get(
+  '/staff/accounts/import-passwords/:token',
+  authenticate,
+  authorize('TT', 'PHT', 'AD'),
+  accountsController.downloadImportPasswords
 );
 accountsRouter.post(
   '/staff/accounts/bulk-review',
@@ -97,6 +117,13 @@ accountsRouter.post(
   authorize('TT'),
   validate(reviewSchema),
   accountsController.reviewAvatar
+);
+accountsRouter.post(
+  '/staff/accounts/:id/reset-password',
+  authenticate,
+  authorize('TT'),
+  validate(librarianResetPasswordSchema),
+  accountsController.librarianResetPassword
 );
 
 accountsRouter.get(

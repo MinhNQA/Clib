@@ -13,6 +13,7 @@ import type {
   BorrowerRole,
   CatalogOption,
   CatalogOptionKind,
+  Holiday,
   Loan,
   LogEntry,
   Notification,
@@ -25,6 +26,7 @@ import { api, ApiError, APP_MODE } from '../lib/api';
 import {
   cleanCatalogName,
   hasVietnameseDiacritics,
+  normalize,
   normalizeCatalogKey,
 } from '../lib/text';
 import {
@@ -38,12 +40,14 @@ import {
   mapAudit,
   mapBook,
   mapCatalogOption,
+  mapHoliday,
   mapLoan,
   mapNotification,
   mapUser,
   type BackendAuditDto,
   type BackendBookDto,
   type BackendCatalogOptionDto,
+  type BackendHolidayDto,
   type BackendLoanDto,
   type BackendNotificationDto,
   type BackendUserDto,
@@ -69,7 +73,9 @@ export interface State {
   loans: Loan[];
   notifications: Notification[];
   logs: LogEntry[];
+  holidays: Holiday[];
   sessionUserId: string | null;
+  sessionExpiredNotice: string | null;
   today: string;
   loading: boolean;
   authLoading: boolean;
@@ -86,7 +92,9 @@ const emptyState = (): State => ({
   loans: [],
   notifications: [],
   logs: [],
+  holidays: [],
   sessionUserId: null,
+  sessionExpiredNotice: null,
   today: todayISO(),
   loading: false,
   authLoading: true,
@@ -179,6 +187,7 @@ interface Ctx {
     >
   ) => Promise<Result>;
   requestAvatarChange: (avatarDataUrl: string) => Promise<Result>;
+  cancelAvatarChange: () => Promise<Result>;
   reviewAvatarChange: (
     userId: string,
     decision: 'APPROVE' | 'REJECT',
@@ -206,14 +215,18 @@ interface Ctx {
   setAccountLock: (userId: string, locked: boolean) => Promise<Result>;
   changePassword: (oldPw: string, newPw: string) => Promise<Result>;
   adminSetPassword: (userId: string, newPw: string) => Promise<Result>;
+  librarianResetPassword: (userId: string, newPassword: string) => Promise<Result>;
   createLoanRequest: (bookId: string) => Promise<Result>;
   createLoanForBorrower: (borrowerId: string, bookId: string) => Promise<Result>;
   cancelLoanRequest: (loanId: string) => Promise<Result>;
   approveLoan: (loanId: string) => Promise<Result>;
   rejectLoan: (loanId: string, reason: string) => Promise<Result>;
   requestReturn: (loanId: string) => Promise<Result>;
+  createDirectReturn: (loanId: string) => Promise<Result>;
   approveReturn: (loanId: string) => Promise<Result>;
   rejectReturn: (loanId: string, reason: string) => Promise<Result>;
+  addHoliday: (date: string, name: string) => Promise<Result>;
+  deleteHoliday: (id: string) => Promise<Result>;
   addBook: (b: BookInput) => Promise<Result>;
   updateBook: (id: string, b: BookInput) => Promise<Result>;
   deleteBook: (id: string) => Promise<Result>;
@@ -479,6 +492,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           loans: saved.loans ?? SEED_LOANS,
           notifications: saved.notifications ?? SEED_NOTIFICATIONS,
           logs: saved.logs ?? SEED_LOGS,
+          holidays: Array.isArray(saved.holidays) ? saved.holidays : [],
           sessionUserId: saved.sessionUserId ?? null,
           today: saved.today ?? todayISO(),
           authLoading: false,
@@ -507,6 +521,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         loans: state.loans,
         notifications: state.notifications,
         logs: state.logs,
+        holidays: state.holidays,
         sessionUserId: state.sessionUserId,
         today: state.today,
       });
@@ -519,6 +534,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     state.loans,
     state.notifications,
     state.logs,
+    state.holidays,
     state.sessionUserId,
     state.today,
   ]);
@@ -541,7 +557,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const isPHT = currentUser.role === 'PHT';
       const isAD = currentUser.role === 'AD';
 
-      const [booksRes, optionsRes, notifRes, loansRes, accountsRes, logsRes] =
+      const [booksRes, optionsRes, notifRes, loansRes, accountsRes, logsRes, holidaysRes] =
         await Promise.all([
           api.get<{ data: BackendBookDto[] }>(
             isTT || isPHT || isAD ? '/staff/books?limit=10000' : '/books?limit=10000'
@@ -568,6 +584,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 '/admin/audit-events?limit=100'
               )
             : Promise.resolve({ data: [] as BackendAuditDto[] }),
+          api
+            .get<{ data: BackendHolidayDto[] }>('/holidays')
+            .catch(() => ({ data: [] as BackendHolidayDto[] })),
         ]);
 
       const mappedUsers = accountsRes.data.map(mapUser);
@@ -584,6 +603,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         loans: loansRes.data.map(mapLoan),
         notifications: notifRes.data.map(mapNotification),
         logs: logsRes.data.map(mapAudit),
+        holidays: (holidaysRes.data ?? []).map(mapHoliday),
         sessionUserId: currentUser.id,
         loading: false,
         authLoading: false,
@@ -617,6 +637,71 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void refresh();
     }
   }, [refresh]);
+
+  // Tự động đăng xuất sau 30 phút không hoạt động (BRS bảo mật phiên)
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastThrottleRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!meUser) return;
+    lastActivityRef.current = Date.now();
+
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastThrottleRef.current >= 5000) {
+        lastThrottleRef.current = now;
+        lastActivityRef.current = now;
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'keydown',
+      'click',
+      'touchstart',
+      'scroll',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, onActivity, { passive: true });
+    }
+
+    const IDLE_LIMIT_MS = 30 * 60 * 1000;
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current > IDLE_LIMIT_MS) {
+        window.clearInterval(timer);
+        const expiredMsg =
+          'Phiên đăng nhập đã hết hạn do không hoạt động trong 30 phút. Vui lòng đăng nhập lại.';
+        if (APP_MODE === 'demo') {
+          setMeUser(null);
+          setState((prev) => ({
+            ...prev,
+            sessionUserId: null,
+            sessionExpiredNotice: expiredMsg,
+          }));
+        } else {
+          void api
+            .post('/auth/logout')
+            .catch(() => {})
+            .finally(() => {
+              setMeUser(null);
+              setState((prev) => ({
+                ...emptyState(),
+                today: prev.today,
+                authLoading: false,
+                sessionExpiredNotice: expiredMsg,
+              }));
+            });
+        }
+      }
+    }, 30000);
+
+    return () => {
+      window.clearInterval(timer);
+      for (const ev of events) {
+        window.removeEventListener(ev, onActivity);
+      }
+    };
+  }, [meUser]);
 
   const runMutation = async (fn: () => Promise<void>): Promise<Result> => {
     if (busyRef.current) {
@@ -702,6 +787,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ...prev,
           users: prev.users.map((x) => (x.id === u.id ? loggedUser : x)),
           sessionUserId: loggedUser.id,
+          sessionExpiredNotice: null,
         }));
         return { ok: true };
       }
@@ -712,6 +798,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         );
         const user = mapUser(res.data.user);
         setMeUser(user);
+        setState((prev) => ({ ...prev, sessionExpiredNotice: null }));
         await loadForUser(user);
         return { ok: true };
       } catch (err) {
@@ -746,8 +833,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             error: 'Tên đăng nhập đã được sử dụng.',
           };
         }
+        const cleanCccd = data.cccd.trim();
         const dup = state.users.some(
-          (u) => u.phone === data.phone || u.cccd === data.cccd
+          (u) => u.phone === data.phone || (cleanCccd !== '' && u.cccd === cleanCccd)
         );
         if (dup) {
           return {
@@ -762,7 +850,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           name: data.name,
           username: cleanUsername,
           phone: data.phone,
-          cccd: data.cccd,
+          cccd: cleanCccd,
           password: data.password,
           role: data.role,
           className: data.className,
@@ -792,11 +880,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return { ok: true, id: newId };
       }
       try {
+        const cleanCccd = data.cccd.trim();
         const res = await api.post<{ data: BackendUserDto }>('/auth/register', {
           name: data.name,
           username: cleanUsername,
           phone: data.phone,
-          cccd: data.cccd,
+          ...(cleanCccd ? { cccd: cleanCccd } : {}),
           password: data.password,
           role: data.role,
           className: data.className,
@@ -1116,6 +1205,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const updatedUser = mapUser(res.data);
         setMeUser(updatedUser);
         await loadForUser(updatedUser);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: toErrorMessage(err) };
+      } finally {
+        busyRef.current = false;
+      }
+    },
+
+    cancelAvatarChange: async () => {
+      if (APP_MODE === 'demo') {
+        if (!meUser) return { ok: false, error: 'Chưa đăng nhập.' };
+        if (meUser.avatarStatus !== 'PENDING') {
+          return { ok: false, error: 'Không có yêu cầu đổi ảnh đang chờ duyệt để hủy.' };
+        }
+        const updatedUser: User = {
+          ...meUser,
+          pendingAvatar: null,
+          avatarStatus: 'NONE',
+          avatarRejectReason: undefined,
+        };
+        setMeUser(updatedUser);
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => (u.id === meUser.id ? updatedUser : u)),
+        }));
+        return { ok: true };
+      }
+      if (busyRef.current) {
+        return { ok: false, error: 'Đang xử lý yêu cầu trước đó, vui lòng đợi.' };
+      }
+      busyRef.current = true;
+      try {
+        const res = await api.delete<{ data?: BackendUserDto }>('/me/avatar-request');
+        if (res?.data) {
+          const updatedUser = mapUser(res.data);
+          setMeUser(updatedUser);
+          await loadForUser(updatedUser);
+        } else {
+          await refresh();
+        }
         return { ok: true };
       } catch (err) {
         return { ok: false, error: toErrorMessage(err) };
@@ -1748,26 +1877,116 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     },
 
+    librarianResetPassword: async (userId, newPassword) => {
+      if (APP_MODE === 'demo') {
+        const target = state.users.find((u) => u.id === userId);
+        if (!target) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+        if (!borrowerRoles.includes(target.role)) {
+          return { ok: false, error: 'Thủ thư chỉ được đặt lại mật khẩu cho người mượn.' };
+        }
+        if (target.status === 'Bị khóa') {
+          return { ok: false, error: 'Không thể đặt lại mật khẩu cho tài khoản đang bị khóa.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === userId
+              ? {
+                  ...u,
+                  password: newPassword,
+                  mustChangePassword: true,
+                  loginFailures: 0,
+                  loginLockedUntil: null,
+                  passwordChangeFailures: 0,
+                  passwordChangeLockedUntil: null,
+                }
+              : u
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}`,
+              userId,
+              text: 'Thủ thư đã đặt lại mật khẩu tạm cho tài khoản của bạn. Vui lòng đổi mật khẩu ngay sau khi đăng nhập.',
+              createdAt: nowIso,
+              read: false,
+              target: 'account',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Đặt lại mật khẩu người mượn',
+              target: target.name,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.post(`/staff/accounts/${userId}/reset-password`, {
+          newPassword,
+          identityVerified: true,
+        });
+      });
+    },
+
     createLoanRequest: async (bookId) => {
       if (APP_MODE === 'demo') {
         if (!meUser) return { ok: false, error: 'Chưa đăng nhập.' };
         const book = state.books.find((x) => x.id === bookId);
         if (!book) return { ok: false, error: 'Không tìm thấy sách.' };
+        const openLoans = userOpenLoans(state, meUser.id);
+        const normTitle = normalize(book.title);
+        const normCol = normalize(book.column);
+        if (
+          openLoans.some(
+            (l) =>
+              l.bookId === book.id ||
+              (normalize(l.bookTitle) === normTitle &&
+                normalize(l.bookLocation) === normCol)
+          )
+        ) {
+          return {
+            ok: false,
+            error: 'Bạn đang có yêu cầu hoặc đang mượn tựa sách này.',
+          };
+        }
         if (available(state, bookId) < 1) return { ok: false, error: 'Sách đã hết.' };
+        const nowIso = `${state.today}T09:00:00`;
         const newLoan: Loan = {
           id: `G${Date.now()}`,
           userId: meUser.id,
           bookId: book.id,
           bookTitle: book.title,
           bookLocation: book.column,
-          requestedAt: `${state.today}T09:00:00`,
+          requestedAt: nowIso,
           borrowDate: null,
           dueDate: null,
           returnRequestedAt: null,
           returnedAt: null,
           status: 'Chờ duyệt mượn',
         };
-        setState((prev) => ({ ...prev, loans: [newLoan, ...prev.loans] }));
+        const ttNotifs: Notification[] = state.users
+          .filter((u) => u.role === 'TT' && u.status !== 'Bị khóa')
+          .map((tt, idx) => ({
+            id: `N${Date.now()}_${idx}`,
+            userId: tt.id,
+            text: `Có yêu cầu mượn sách mới từ ${meUser.name}: "${book.title}".`,
+            createdAt: nowIso,
+            read: false,
+            target: 'loans',
+          }));
+        setState((prev) => ({
+          ...prev,
+          loans: [newLoan, ...prev.loans],
+          notifications: [...ttNotifs, ...prev.notifications],
+        }));
         return { ok: true };
       }
       return runMutation(async () => {
@@ -1799,7 +2018,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             error: 'Thành viên đã đạt giới hạn tối đa 2 phiếu mượn đang mở.',
           };
         }
-        if (openLoans.some((l) => l.bookId === bookId)) {
+        const normTitle = normalize(book.title);
+        const normCol = normalize(book.column);
+        if (
+          openLoans.some(
+            (l) =>
+              l.bookId === bookId ||
+              (normalize(l.bookTitle) === normTitle &&
+                normalize(l.bookLocation) === normCol)
+          )
+        ) {
           return {
             ok: false,
             error: 'Thành viên đang mượn hoặc có yêu cầu cho tựa sách này.',
@@ -1809,6 +2037,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: 'Sách này hiện đã hết bản có sẵn.' };
         }
         const nowIso = `${state.today}T09:00:00`;
+        const holidayDates = state.holidays.map((h) => h.date);
         const newLoan: Loan = {
           id: `G${Date.now()}`,
           userId: borrowerId,
@@ -1817,7 +2046,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           bookLocation: book.column,
           requestedAt: nowIso,
           borrowDate: state.today,
-          dueDate: nextWorkday(addDays(state.today, 7)),
+          dueDate: nextWorkday(addDays(state.today, 7), holidayDates),
           returnRequestedAt: null,
           returnedAt: null,
           status: 'Đang mượn',
@@ -1878,7 +2107,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: 'Phiếu mượn không ở trạng thái chờ duyệt.' };
         }
         const nowIso = `${state.today}T10:00:00`;
-        const dueDate = nextWorkday(addDays(state.today, 7));
+        const dueDate = nextWorkday(
+          addDays(state.today, 7),
+          state.holidays.map((h) => h.date)
+        );
         const approver = meUser?.name ?? meUser?.id ?? 'Thủ thư';
         setState((prev) => ({
           ...prev,
@@ -1977,6 +2209,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: 'Chỉ phiếu đang mượn mới có thể yêu cầu trả.' };
         }
         const nowIso = `${state.today}T10:00:00`;
+        const borrowerName =
+          meUser?.name ??
+          state.users.find((u) => u.id === target.userId)?.name ??
+          'Người mượn';
+        const ttNotifs: Notification[] = state.users
+          .filter((u) => u.role === 'TT' && u.status !== 'Bị khóa')
+          .map((tt, idx) => ({
+            id: `N${Date.now()}_${idx}`,
+            userId: tt.id,
+            text: `Có yêu cầu trả sách từ ${borrowerName}: "${target.bookTitle}".`,
+            createdAt: nowIso,
+            read: false,
+            target: 'loans',
+          }));
         setState((prev) => ({
           ...prev,
           loans: prev.loans.map((l) =>
@@ -1984,11 +2230,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ? { ...l, status: 'Chờ duyệt trả', returnRequestedAt: nowIso }
               : l
           ),
+          notifications: [...ttNotifs, ...prev.notifications],
         }));
         return { ok: true };
       }
       return runMutation(async () => {
         await api.post(`/loans/${loanId}/return-request`);
+      });
+    },
+
+    createDirectReturn: async (loanId) => {
+      if (APP_MODE === 'demo') {
+        const target = state.loans.find((l) => l.id === loanId);
+        if (!target || target.status !== 'Đang mượn') {
+          return { ok: false, error: 'Chỉ phiếu đang mượn mới có thể ghi nhận trả tại quầy.' };
+        }
+        const nowIso = `${state.today}T10:00:00`;
+        const approver = meUser?.name ?? meUser?.id ?? 'Thủ thư';
+        setState((prev) => ({
+          ...prev,
+          loans: prev.loans.map((l) =>
+            l.id === loanId
+              ? {
+                  ...l,
+                  status: 'Đã trả',
+                  returnedAt: nowIso,
+                  returnApprovedBy: approver,
+                }
+              : l
+          ),
+          notifications: [
+            {
+              id: `N${Date.now()}_${loanId}`,
+              userId: target.userId,
+              text: `Thủ thư đã ghi nhận trả sách "${target.bookTitle}" tại quầy.`,
+              createdAt: nowIso,
+              read: false,
+              target: 'history',
+            },
+            ...prev.notifications,
+          ],
+          logs: [
+            {
+              id: `L${Date.now()}_${loanId}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Thủ thư',
+              actorRole: meUser?.role ?? 'TT',
+              action: 'Ghi nhận trả sách tại quầy',
+              target: target.bookTitle,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.post(`/staff/loans/${loanId}/return-direct`);
       });
     },
 
@@ -2519,6 +2816,76 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return runMutation(async () => {
         await api.patch(`/admin/users/${userId}`, { resetPassword: 'tam12345' });
+      });
+    },
+
+    addHoliday: async (date, name) => {
+      const cleanDate = date.trim().slice(0, 10);
+      const cleanName = name.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        return { ok: false, error: 'Ngày nghỉ không hợp lệ (định dạng YYYY-MM-DD).' };
+      }
+      if (!cleanName || cleanName.length > 100) {
+        return { ok: false, error: 'Tên ngày nghỉ phải từ 1 đến 100 ký tự.' };
+      }
+      if (APP_MODE === 'demo') {
+        if (state.holidays.some((h) => h.date === cleanDate)) {
+          return { ok: false, error: 'Ngày nghỉ này đã được cấu hình.' };
+        }
+        const newHoliday: Holiday = {
+          id: `H${Date.now()}`,
+          date: cleanDate,
+          name: cleanName,
+        };
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          holidays: [...prev.holidays, newHoliday].sort((a, b) =>
+            a.date.localeCompare(b.date)
+          ),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Admin',
+              actorRole: meUser?.role ?? 'AD',
+              action: 'Thêm ngày nghỉ',
+              target: `${cleanDate} — ${cleanName}`,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.post('/admin/holidays', { date: cleanDate, name: cleanName });
+      });
+    },
+
+    deleteHoliday: async (id) => {
+      if (APP_MODE === 'demo') {
+        const target = state.holidays.find((h) => h.id === id);
+        if (!target) return { ok: false, error: 'Không tìm thấy ngày nghỉ.' };
+        const nowIso = `${state.today}T10:00:00`;
+        setState((prev) => ({
+          ...prev,
+          holidays: prev.holidays.filter((h) => h.id !== id),
+          logs: [
+            {
+              id: `L${Date.now()}`,
+              time: nowIso,
+              actor: meUser?.name ?? 'Admin',
+              actorRole: meUser?.role ?? 'AD',
+              action: 'Xóa ngày nghỉ',
+              target: `${target.date} — ${target.name}`,
+            },
+            ...prev.logs,
+          ],
+        }));
+        return { ok: true };
+      }
+      return runMutation(async () => {
+        await api.delete(`/admin/holidays/${id}`);
       });
     },
   };

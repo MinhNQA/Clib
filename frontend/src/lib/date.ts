@@ -19,13 +19,17 @@ export function addDays(iso: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-// Ngày làm việc kế tiếp (bỏ T7, CN) — dùng cho hạn rơi vào cuối tuần (OQ-04).
-export function nextWorkday(iso: string): string {
+// Ngày làm việc kế tiếp (bỏ T7, CN và các ngày nghỉ lễ cấu hình) — dùng cho hạn trả (OQ-04, BR-66).
+export function nextWorkday(iso: string, holidays?: string[]): string {
+  const holidaySet =
+    holidays && holidays.length > 0
+      ? new Set(holidays.map((h) => h.slice(0, 10)))
+      : null;
   let cur = iso;
   for (;;) {
     const [y, m, d] = cur.split('-').map(Number);
     const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-    if (wd !== 0 && wd !== 6) return cur;
+    if (wd !== 0 && wd !== 6 && (!holidaySet || !holidaySet.has(cur))) return cur;
     cur = addDays(cur, 1);
   }
 }

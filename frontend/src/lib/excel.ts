@@ -10,6 +10,7 @@ import {
   type User,
 } from '../types';
 import { SEED_PASSWORD } from '../data/seed';
+import { maskCCCD } from './text';
 import {
   validateBirthYear,
   validateCCCD,
@@ -31,6 +32,7 @@ export interface ImportSummary {
   updatedCount: number;
   skippedCount: number;
   errors: ImportRowError[];
+  tempPasswordToken?: string;
 }
 
 export function normalizeHeader(value: unknown): string {
@@ -412,7 +414,6 @@ export async function exportAccountsExcelDemo(
         'Trạng thái',
         'Lý do từ chối',
         'Ngày đăng ký',
-        'Mật khẩu',
       ]),
       [
         '',
@@ -427,7 +428,6 @@ export async function exportAccountsExcelDemo(
         'Chờ duyệt',
         '',
         '',
-        'Password123',
       ],
       [
         '',
@@ -440,7 +440,6 @@ export async function exportAccountsExcelDemo(
         { value: '0987654321', type: String, format: '@' },
         { value: '079190005678', type: String, format: '@' },
         'Đã duyệt',
-        '',
         '',
         '',
       ],
@@ -459,7 +458,6 @@ export async function exportAccountsExcelDemo(
         { width: 16 },
         { width: 16 },
         { width: 30 },
-        { width: 16 },
         { width: 16 },
       ],
     }).toFile('mau-nhap-tai-khoan-clib.xlsx');
@@ -493,7 +491,7 @@ export async function exportAccountsExcelDemo(
       u.birthYear ?? '',
       u.dept ?? '',
       { value: u.phone, type: String, format: '@' },
-      { value: u.cccd, type: String, format: '@' },
+      { value: maskCCCD(u.cccd), type: String, format: '@' },
       u.status,
       u.rejectReason ?? '',
       u.createdAt.slice(0, 10),
@@ -527,6 +525,9 @@ export async function importAccountsExcelDemo(
   const { headers, rows } = await parseUploadedSheet(file);
   if (rows.length === 0) {
     throw new Error('Tệp Excel không có dữ liệu tài khoản để nhập');
+  }
+  if (rows.length > 2000) {
+    throw new Error('Tệp Excel vượt quá giới hạn tối đa 2.000 dòng cho mỗi lần nhập.');
   }
 
   const hasName = hasHeader(headers, ['ho ten', 'ho va ten', 'ten', 'name']);

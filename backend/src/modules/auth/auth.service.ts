@@ -24,6 +24,7 @@ function sanitizeUser(user: any) {
   delete obj.passwordChangeFailures;
   delete obj.passwordChangeLockedUntil;
   delete obj.sessionVersion;
+  delete obj.lastActivityAt;
   return obj;
 }
 
@@ -32,7 +33,7 @@ export const authService = {
     name: string;
     username: string;
     phone: string;
-    cccd: string;
+    cccd?: string;
     password: string;
     role: BorrowerRole;
     className?: string;
@@ -55,9 +56,28 @@ export const authService = {
       );
     }
 
-    const cccdHash = hashCccd(input.cccd);
+    const cleanCccd = input.cccd ? input.cccd.replace(/\s+/g, '').trim() : '';
+    if (input.role === 'HSSV' && !cleanCccd) {
+      throw Errors.validation(
+        'Học sinh sinh viên bắt buộc nhập số CCCD gồm đúng 12 chữ số'
+      );
+    }
+    let cccdHash: string | undefined;
+    let cccdLast4: string | undefined;
+    if (cleanCccd) {
+      if (!/^\d{12}$/.test(cleanCccd)) {
+        throw Errors.validation('Số CCCD gồm đúng 12 chữ số');
+      }
+      cccdHash = hashCccd(cleanCccd);
+      cccdLast4 = cleanCccd.slice(-4);
+    }
+
+    const orConditions: Record<string, unknown>[] = [{ phone: input.phone }];
+    if (cccdHash) {
+      orConditions.push({ cccdHash });
+    }
     const existing = await UserModel.findOne({
-      $or: [{ phone: input.phone }, { cccdHash }],
+      $or: orConditions,
     });
     if (existing) {
       throw Errors.conflict(
@@ -72,7 +92,7 @@ export const authService = {
       username: cleanUsername,
       usernameLower,
       phone: input.phone,
-      cccdHash,
+      ...(cccdHash ? { cccdHash, cccdLast4 } : {}),
       passwordHash,
       role: input.role,
       status: 'PENDING',
@@ -93,6 +113,20 @@ export const authService = {
       targetType: 'User',
       targetId: String(user._id),
     });
+
+    const phtUsers = await UserModel.find({ role: 'PHT', isLocked: false })
+      .select('_id')
+      .lean();
+    await Promise.all(
+      phtUsers.map((pht) =>
+        notificationService.notify(
+          String(pht._id),
+          'ACCOUNT_PENDING',
+          `Có hồ sơ đăng ký mới chờ duyệt: ${user.name}`,
+          'approvals'
+        )
+      )
+    );
 
     return sanitizeUser(user);
   },
@@ -163,12 +197,16 @@ export const authService = {
       throw Errors.unauthorized('Invalid credentials');
     }
 
-    if ((user.loginFailures ?? 0) > 0 || user.loginLockedUntil) {
-      await UserModel.updateOne(
-        { _id: user._id },
-        { $set: { loginFailures: 0, loginLockedUntil: null } }
-      );
-    }
+    await UserModel.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          loginFailures: 0,
+          loginLockedUntil: null,
+          lastActivityAt: new Date(),
+        },
+      }
+    );
 
     const token = jwt.sign(
       { userId: String(user._id), role: user.role, sv: user.sessionVersion ?? 0 },
@@ -226,6 +264,33 @@ export const authService = {
         )
       )
     );
+
+    return sanitizeUser(user);
+  },
+
+  async cancelAvatarRequest(userId: string) {
+    const user = await UserModel.findById(userId);
+    if (!user) throw Errors.notFound('User');
+
+    if (user.avatarStatus !== 'PENDING') {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Không có yêu cầu đổi ảnh đại diện đang chờ duyệt để hủy.'
+      );
+    }
+
+    user.pendingAvatarRef = null;
+    user.avatarStatus = user.avatarRef ? 'APPROVED' : 'NONE';
+    user.avatarRejectReason = undefined;
+    await user.save();
+
+    await auditService.log({
+      actorId: userId,
+      actorRole: user.role,
+      action: 'AVATAR_CHANGE_CANCELLED',
+      targetType: 'User',
+      targetId: userId,
+    });
 
     return sanitizeUser(user);
   },
@@ -303,6 +368,7 @@ export const authService = {
           throw Errors.conflict('ACCOUNT_ALREADY_EXISTS', 'Số CCCD đã được sử dụng');
         }
         user.cccdHash = newHash;
+        user.cccdLast4 = cleanCccd.slice(-4);
       }
 
       if (updates.avatarRef !== undefined) {

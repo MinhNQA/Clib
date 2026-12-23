@@ -24,7 +24,7 @@ const staffCreateLoanSchema = z.object({
 
 const reasonSchema = z.object({
   body: z.object({
-    reason: z.string().min(1),
+    reason: z.string().trim().min(10, 'Lý do từ chối cần tối thiểu 10 ký tự'),
   }),
 });
 
@@ -92,4 +92,10 @@ loansRouter.post(
   authorize('TT'),
   validate(reasonSchema),
   loansController.rejectReturn
+);
+loansRouter.post(
+  '/staff/loans/:id/return-direct',
+  authenticate,
+  authorize('TT'),
+  loansController.returnDirect
 );

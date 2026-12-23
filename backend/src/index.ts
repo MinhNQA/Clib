@@ -14,6 +14,7 @@ import { catalogRouter } from './modules/catalog/catalog.routes.js';
 import { loansRouter } from './modules/loans/loans.routes.js';
 import { notificationRouter } from './modules/notifications/notification.routes.js';
 import { auditRouter } from './modules/audit/audit.routes.js';
+import { holidaysRouter } from './modules/holidays/holidays.routes.js';
 import { openApiSpec } from './openapi.js';
 
 dotenv.config();
@@ -68,6 +69,7 @@ app.use('/api/v1', catalogRouter);
 app.use('/api/v1', loansRouter);
 app.use('/api/v1', notificationRouter);
 app.use('/api/v1', auditRouter);
+app.use('/api/v1', holidaysRouter);
 
 app.use(errorHandler);
 

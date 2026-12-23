@@ -5,13 +5,24 @@ import { UserModel, Role } from '../accounts/user.model.js';
 import { assertValidObjectId, Errors } from '../../shared/errors.js';
 import { auditService } from '../audit/audit.service.js';
 import { notificationService } from '../notifications/notification.service.js';
+import { HolidayModel } from '../holidays/holiday.model.js';
 
-function computeDueDate(from: Date): Date {
+function normalizeLoanBookKey(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+async function loadHolidayDateSet(): Promise<Set<string>> {
+  const items = await HolidayModel.find({}).select('date').lean();
+  return new Set(items.map((h) => h.date));
+}
+
+function computeDueDate(from: Date, holidayDates: Set<string> = new Set()): Date {
   const due = new Date(from.getTime() + 7 * 24 * 60 * 60 * 1000);
-  const day = due.getUTCDay();
-  if (day === 6) {
-    due.setUTCDate(due.getUTCDate() + 2);
-  } else if (day === 0) {
+  while (
+    due.getUTCDay() === 6 ||
+    due.getUTCDay() === 0 ||
+    holidayDates.has(due.toISOString().slice(0, 10))
+  ) {
     due.setUTCDate(due.getUTCDate() + 1);
   }
   return due;
@@ -49,8 +60,13 @@ async function validateAndCreateLoan(
         );
       }
 
+      const targetTitleKey = normalizeLoanBookKey(book.title);
+      const targetLocationKey = normalizeLoanBookKey(book.column || book.location || '');
       const duplicate = openLoans.some(
-        (l) => String(l.bookId) === String(book._id)
+        (l) =>
+          String(l.bookId) === String(book._id) ||
+          (normalizeLoanBookKey(l.bookTitleSnapshot) === targetTitleKey &&
+            normalizeLoanBookKey(l.bookLocationSnapshot) === targetLocationKey)
       );
       if (duplicate) {
         throw Errors.conflict(
@@ -120,6 +136,20 @@ export const loansService = {
       targetId: String(createdLoan._id),
     });
 
+    const librarians = await UserModel.find({ role: 'TT', isLocked: false })
+      .select('_id')
+      .lean();
+    await Promise.all(
+      librarians.map((tt) =>
+        notificationService.notify(
+          String(tt._id),
+          'LOAN_REQUESTED',
+          `${user.name} gửi yêu cầu mượn sách "${book.title}".`,
+          'loans'
+        )
+      )
+    );
+
     return createdLoan;
   },
 
@@ -142,10 +172,11 @@ export const loansService = {
     const book = await BookModel.findOne({ _id: bookId, active: true });
     if (!book) throw Errors.notFound('Book');
 
+    const holidayDates = await loadHolidayDateSet();
     const createdLoan = await validateAndCreateLoan(borrowerId, book, (now) => ({
       status: 'BORROWED',
       borrowedAt: now,
-      dueAt: computeDueDate(now),
+      dueAt: computeDueDate(now, holidayDates),
       approvedBy: staffId,
     }));
 
@@ -254,13 +285,28 @@ export const loansService = {
       targetId: loanId,
     });
 
+    const librarians = await UserModel.find({ role: 'TT', isLocked: false })
+      .select('_id')
+      .lean();
+    await Promise.all(
+      librarians.map((tt) =>
+        notificationService.notify(
+          String(tt._id),
+          'LOAN_RETURN_REQUESTED',
+          `Có yêu cầu trả sách "${updated.bookTitleSnapshot}" chờ xác nhận.`,
+          'loans'
+        )
+      )
+    );
+
     return updated;
   },
 
   async approveBorrow(loanId: string, staffId: string) {
     assertValidObjectId(loanId, 'loanId');
+    const holidayDates = await loadHolidayDateSet();
     const now = new Date();
-    const dueAt = computeDueDate(now);
+    const dueAt = computeDueDate(now, holidayDates);
 
     const updated = await LoanModel.findOneAndUpdate(
       { _id: loanId, status: 'PENDING_BORROW' },
@@ -302,8 +348,8 @@ export const loansService = {
 
   async rejectBorrow(loanId: string, staffId: string, reason: string) {
     assertValidObjectId(loanId, 'loanId');
-    if (!reason || !reason.trim()) {
-      throw Errors.validation('Rejection reason is required');
+    if (!reason || reason.trim().length < 10) {
+      throw Errors.validation('Lý do từ chối cần tối thiểu 10 ký tự');
     }
 
     const updated = await LoanModel.findOneAndUpdate(
@@ -385,8 +431,8 @@ export const loansService = {
 
   async rejectReturn(loanId: string, staffId: string, reason: string) {
     assertValidObjectId(loanId, 'loanId');
-    if (!reason || !reason.trim()) {
-      throw Errors.validation('Return rejection reason is required');
+    if (!reason || reason.trim().length < 10) {
+      throw Errors.validation('Lý do từ chối cần tối thiểu 10 ký tự');
     }
 
     const updated = await LoanModel.findOneAndUpdate(
@@ -422,6 +468,63 @@ export const loansService = {
       'LOAN_RETURN_REJECTED',
       `Yêu cầu trả "${updated.bookTitleSnapshot}" bị từ chối: ${reason.trim()}`,
       'loans'
+    );
+
+    return updated;
+  },
+
+  async returnDirect(loanId: string, staffId: string) {
+    assertValidObjectId(loanId, 'loanId');
+    const current = await LoanModel.findById(loanId).lean();
+    if (!current) {
+      throw Errors.notFound('Loan');
+    }
+    if (current.status === 'PENDING_RETURN') {
+      throw Errors.conflict(
+        'PENDING_RETURN_EXISTS',
+        'Phiếu đang chờ duyệt trả, vui lòng xác nhận ở tab Chờ duyệt trả.'
+      );
+    }
+    if (current.status !== 'BORROWED') {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Chỉ phiếu đang mượn mới có thể tạo đơn trả hộ.'
+      );
+    }
+
+    const now = new Date();
+    const updated = await LoanModel.findOneAndUpdate(
+      { _id: loanId, status: 'BORROWED' },
+      {
+        $set: {
+          status: 'RETURNED',
+          returnedAt: now,
+          returnApprovedBy: staffId,
+        },
+        $inc: { version: 1 },
+      },
+      { new: true }
+    );
+    if (!updated) {
+      throw Errors.conflict(
+        'INVALID_STATE_TRANSITION',
+        'Chỉ phiếu đang mượn mới có thể tạo đơn trả hộ.'
+      );
+    }
+
+    await auditService.log({
+      actorId: staffId,
+      actorRole: 'TT',
+      action: 'LOAN_RETURN_CREATED_BY_STAFF',
+      targetType: 'Loan',
+      targetId: loanId,
+    });
+
+    await notificationService.notify(
+      String(updated.borrowerId),
+      'LOAN_RETURN_APPROVED',
+      `Thủ thư đã ghi nhận trả sách "${updated.bookTitleSnapshot}" cho bạn.`,
+      'history'
     );
 
     return updated;

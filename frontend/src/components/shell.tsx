@@ -80,6 +80,9 @@ export function AppShell() {
 
   if (state.authLoading) return <div className="empty"><div className="empty-title">Đang tải dữ liệu…</div></div>;
   if (!me) return <Navigate to="/dang-nhap" replace />;
+  if (me.mustChangePassword && loc.pathname !== '/ho-so') {
+    return <Navigate to="/ho-so" replace />;
+  }
 
   const mine = state.notifications.filter((n) => n.userId === me.id);
   const unread = mine.filter((n) => !n.read).length;
@@ -112,7 +115,7 @@ export function AppShell() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <div className="logo">C-Lib</div>
+          <div className="logo">C-Libary</div>
           <div className="logo-sub">THƯ VIỆN SỐ</div>
         </div>
         <nav className="nav" aria-label="Menu chính">
@@ -176,6 +179,14 @@ export function AppShell() {
             )}
           </div>
           <Link to="/ho-so" className="icon-btn" aria-label="Hồ sơ cá nhân">◉</Link>
+          <button
+            className="icon-btn mobile-logout-btn"
+            aria-label="Đăng xuất"
+            title="Đăng xuất"
+            onClick={onLogout}
+          >
+            ⎋
+          </button>
           <div className="clock">
             <strong>{state.today.split('-').reverse().join('/')}</strong>
             <span>Ngày hệ thống · {fmtDate(state.today)}</span>

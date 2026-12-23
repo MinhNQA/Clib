@@ -52,7 +52,7 @@ const registerSchema = z.object({
     name: z.string().trim().min(2).max(100),
     username: usernameSchema,
     phone: z.string().trim().min(8),
-    cccd: z.string().trim().min(9),
+    cccd: z.string().trim().optional(),
     password: strongPasswordSchema,
     role: z.enum(['HSSV', 'CB', 'NV', 'GV']),
     className: z.string().optional(),
@@ -73,7 +73,7 @@ const profileSchema = z.object({
   body: z.object({
     name: z.string().trim().min(2).max(100).optional(),
     phone: z.string().trim().min(8).optional(),
-    cccd: z.string().trim().min(9).optional(),
+    cccd: z.string().trim().optional(),
     className: z.string().optional(),
     department: z.string().optional(),
     birthYear: z.number().int().optional(),
@@ -106,5 +106,11 @@ authRouter.post(
   authorize('HSSV', 'CB', 'NV', 'GV'),
   validate(avatarRequestSchema),
   authController.requestAvatarChange
+);
+authRouter.delete(
+  '/me/avatar-request',
+  authenticate,
+  authorize('HSSV', 'CB', 'NV', 'GV'),
+  authController.cancelAvatarRequest
 );
 authRouter.patch('/me/password', authenticate, validate(passwordSchema), authController.changePassword);

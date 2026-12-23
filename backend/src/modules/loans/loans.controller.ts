@@ -177,4 +177,20 @@ export const loansController = {
       next(err);
     }
   },
+
+  async returnDirect(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const loan = await loansService.returnDirect(
+        String(req.params.id),
+        req.user!.userId
+      );
+      res.json({ data: loan });
+    } catch (err) {
+      next(err);
+    }
+  },
 };

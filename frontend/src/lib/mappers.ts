@@ -4,6 +4,7 @@ import type {
   Book,
   CatalogOption,
   CatalogOptionKind,
+  Holiday,
   Loan,
   LoanStatus,
   LogEntry,
@@ -96,6 +97,12 @@ export interface BackendAuditDto {
   targetType: string;
   targetId: string;
   reason?: string;
+}
+
+export interface BackendHolidayDto {
+  _id: string;
+  date: string;
+  name: string;
 }
 
 const ACCOUNT_STATUS_MAP: Record<BackendUserDto['status'], AccountStatus> = {
@@ -207,5 +214,13 @@ export function mapAudit(a: BackendAuditDto): LogEntry {
     action: a.action,
     target: `${a.targetType}:${a.targetId}`,
     reason: a.reason,
+  };
+}
+
+export function mapHoliday(h: BackendHolidayDto): Holiday {
+  return {
+    id: h._id,
+    date: h.date.slice(0, 10),
+    name: h.name,
   };
 }

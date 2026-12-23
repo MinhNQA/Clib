@@ -11,7 +11,8 @@ export interface IUser extends Document {
   username: string;
   usernameLower: string;
   phone: string;
-  cccdHash: string;
+  cccdHash?: string;
+  cccdLast4?: string;
   passwordHash: string;
   role: Role;
   status: AccountStatus;
@@ -31,6 +32,7 @@ export interface IUser extends Document {
   loginLockedUntil?: Date | null;
   passwordChangeFailures: number;
   passwordChangeLockedUntil?: Date | null;
+  lastActivityAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -42,7 +44,8 @@ const userSchema = new Schema<IUser>(
     username: { type: String, required: true, trim: true },
     usernameLower: { type: String, required: true, unique: true, lowercase: true, trim: true },
     phone: { type: String, required: true, unique: true, trim: true },
-    cccdHash: { type: String, required: true, unique: true },
+    cccdHash: { type: String, required: false, unique: true, sparse: true },
+    cccdLast4: { type: String, trim: true },
     passwordHash: { type: String, required: true },
     role: {
       type: String,
@@ -76,6 +79,7 @@ const userSchema = new Schema<IUser>(
     loginLockedUntil: { type: Date, default: null },
     passwordChangeFailures: { type: Number, default: 0, required: true },
     passwordChangeLockedUntil: { type: Date, default: null },
+    lastActivityAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

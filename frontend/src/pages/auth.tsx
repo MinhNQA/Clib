@@ -23,7 +23,7 @@ export function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="auth">
       <div className="auth-brand">
-        <div className="logo-big">C-Lib</div>
+        <div className="logo-big">C-Libary</div>
         <div className="logo-sub">THƯ VIỆN SỐ</div>
       </div>
       <div className="auth-form-wrap">
@@ -76,6 +76,9 @@ export function LoginPage() {
     <AuthLayout>
       <h2>Đăng nhập</h2>
       <form className="stack" onSubmit={submit} noValidate>
+        {state.sessionExpiredNotice && !err && (
+          <div className="error-banner" role="alert">{state.sessionExpiredNotice}</div>
+        )}
         {err && <div className="error-banner" role="alert">{err}</div>}
         <Field
           label="Tên đăng nhập"
@@ -162,8 +165,13 @@ export function RegisterPage() {
     if (isStudent) {
       if (!f.className.trim()) e.className = 'Vui lòng nhập lớp';
       const by = validateBirthYear(f.birthYear); if (by) e.birthYear = by;
-    } else if (!f.dept) e.dept = 'Vui lòng chọn khoa/đơn vị';
-    const c = validateCCCD(f.cccd); if (c) e.cccd = c;
+      const c = validateCCCD(f.cccd); if (c) e.cccd = c;
+    } else {
+      if (!f.dept) e.dept = 'Vui lòng chọn khoa/đơn vị';
+      if (f.cccd.trim()) {
+        const c = validateCCCD(f.cccd.trim()); if (c) e.cccd = c;
+      }
+    }
     const im = validateImage(file); if (im) e.avatar = im;
     if (!f.consent) e.consent = 'Bạn cần đồng ý xử lý dữ liệu cá nhân';
     return e;
@@ -222,12 +230,18 @@ export function RegisterPage() {
           <div className="ok-banner">
             Hồ sơ đã được gửi tới Phó hiệu trưởng. Trong lúc chờ duyệt, bạn vẫn xem được Thư viện, nhưng chưa mượn được sách.
           </div>
-          <Button full onClick={() => {
-            const u = state.users.find((x) => (x.username ?? '').toLowerCase() === done.toLowerCase());
-            if (u) login(u.username, u.password);
-            nav('/');
-          }}>Vào hệ thống</Button>
-          <Link className="link" to="/dang-nhap">Về trang đăng nhập</Link>
+          {APP_MODE === 'live' ? (
+            <Button full onClick={() => nav('/dang-nhap')}>Đăng nhập ngay</Button>
+          ) : (
+            <>
+              <Button full onClick={() => {
+                const u = state.users.find((x) => (x.username ?? '').toLowerCase() === done.toLowerCase());
+                if (u) login(u.username, u.password);
+                nav('/');
+              }}>Vào hệ thống</Button>
+              <Link className="link" to="/dang-nhap">Về trang đăng nhập</Link>
+            </>
+          )}
         </div>
       </AuthLayout>
     );
@@ -292,7 +306,12 @@ export function RegisterPage() {
           </Field>
         )}
 
-        <Field label="Số CCCD" required error={errs.cccd}>
+        <Field
+          label="Số CCCD"
+          required={isStudent}
+          error={errs.cccd}
+          hint={isStudent ? undefined : 'Không bắt buộc đối với CB/NV/GV; nếu nhập gồm đúng 12 chữ số'}
+        >
           <input inputMode="numeric" maxLength={12} placeholder="Gồm đúng 12 chữ số" value={f.cccd} onChange={(e) => set('cccd', e.target.value.replace(/\D/g, ''))} />
         </Field>
 

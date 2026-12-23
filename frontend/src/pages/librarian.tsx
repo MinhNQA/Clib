@@ -313,6 +313,7 @@ export function BookCatalogSection({
                       />
                     </th>
                   )}
+                  <th className="num">STT</th>
                   <th>Cột</th>
                   <th>Mã</th>
                   <th>Tên</th>
@@ -323,7 +324,7 @@ export function BookCatalogSection({
                 </tr>
               </thead>
               <tbody>
-                {slice.map((b) => {
+                {slice.map((b, idx) => {
                   const av = availOf(b);
                   return (
                     <tr key={b.id}>
@@ -338,6 +339,7 @@ export function BookCatalogSection({
                           />
                         </td>
                       )}
+                      <td className="num">{(safePage - 1) * PAGE_SIZE + idx + 1}</td>
                       <td className="book-col">{b.column || '—'}</td>
                       <td>
                         <span className="book-code">{b.code}</span>
@@ -690,6 +692,7 @@ export function BooksPage({
           title="Nhập danh mục sách từ Excel"
           description="Tải lên tệp .xlsx để thêm sách mới hoặc cập nhật thông tin đầu sách hiện có (khớp theo Mã sách)."
           columnsHint="Cột*, Mã sách*, Tên sách*, Loại sách* (tối đa 50 ký tự, VD: QLKD, Giáo trình, TIN…), Số lượng*, Ghi chú"
+          maxSizeMB={25}
           onClose={() => setImportOpen(false)}
           onDownloadTemplate={() => exportBooksExcel({ template: true })}
           onImport={async (file) => {
@@ -895,6 +898,7 @@ function BookForm({
     else if (type.trim().length > 50) er.type = 'Loại sách tối đa 50 ký tự';
     if (!/^\d+$/.test(total)) er.total = 'Số lượng là số nguyên ≥ 0';
     else if (Number(total) < open) er.total = `Không được nhỏ hơn số giao dịch mở (${open})`;
+    if (note.trim().length > 500) er.note = 'Ghi chú tối đa 500 ký tự';
     setErrs(er);
     if (Object.keys(er).length) return;
 
@@ -969,13 +973,15 @@ function BookForm({
             />
           </Field>
         </div>
-        <Field label="Ghi chú" error={errs.note}>
+        <Field label="Ghi chú" error={errs.note} hint="Tối đa 500 ký tự">
           <textarea
             rows={2}
+            maxLength={500}
             placeholder="Tình trạng sách, ấn bản, lưu ý khi mượn (không bắt buộc)…"
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
+          <span className="counter">{note.length}/500</span>
         </Field>
         <div className="grid-2">
           <Button type="button" variant="outline" onClick={onClose}>

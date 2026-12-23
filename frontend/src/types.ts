@@ -112,3 +112,9 @@ export interface LogEntry {
   target: string;
   reason?: string;
 }
+
+export interface Holiday {
+  id: string;
+  date: string;
+  name: string;
+}

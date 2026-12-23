@@ -28,6 +28,7 @@ export class ApiError extends Error {
 
 const ERROR_MESSAGES_VI: Record<string, string> = {
   UNAUTHORIZED: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ.',
+  SESSION_EXPIRED: 'Phiên đăng nhập đã hết hạn do không hoạt động trong 30 phút. Vui lòng đăng nhập lại.',
   FORBIDDEN: 'Bạn không có quyền thực hiện thao tác này.',
   NOT_FOUND: 'Không tìm thấy dữ liệu yêu cầu.',
   VALIDATION_ERROR: 'Dữ liệu nhập vào không hợp lệ.',

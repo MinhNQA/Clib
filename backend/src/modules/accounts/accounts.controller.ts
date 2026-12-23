@@ -121,6 +121,21 @@ export const accountsController = {
     }
   },
 
+  async previewImportExcel(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const preview = await accountsService.previewImportAccountsExcel(
+        req.file!.buffer
+      );
+      res.json({ data: preview });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async importExcel(
     req: Request,
     res: Response,
@@ -133,6 +148,47 @@ export const accountsController = {
         req.user!.role as Role
       );
       res.json({ data: summary });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async downloadImportPasswords(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const buffer = accountsService.consumeTempPasswordFile(
+        String(req.params.token)
+      );
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="mat-khau-tam-clib.xlsx"'
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(buffer);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async librarianResetPassword(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const user = await accountsService.librarianResetPassword(
+        String(req.params.id),
+        req.body.newPassword,
+        req.user!.userId
+      );
+      res.json({ data: user });
     } catch (err) {
       next(err);
     }

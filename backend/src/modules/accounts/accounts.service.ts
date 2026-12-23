@@ -1,8 +1,9 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { UserModel, Role, AccountStatus, BorrowerRole } from './user.model.js';
 import { LoanModel, OPEN_LOAN_STATUSES } from '../loans/loan.model.js';
-import { assertValidObjectId, Errors } from '../../shared/errors.js';
+import { AppError, assertValidObjectId, Errors } from '../../shared/errors.js';
 import { hashCccd, USERNAME_REGEX } from '../auth/auth.service.js';
 import { auditService } from '../audit/audit.service.js';
 import { AuditEventModel } from '../audit/audit.model.js';
@@ -18,6 +19,67 @@ import {
 } from '../../shared/excel.js';
 
 const BORROWER_ROLES: BorrowerRole[] = ['HSSV', 'CB', 'NV', 'GV'];
+const MAX_MEMBER_IMPORT_ROWS = 2000;
+const TEMP_PASSWORD_TTL_MS = 15 * 60 * 1000;
+
+interface TempPasswordEntry {
+  buffer: Buffer;
+  expiresAt: number;
+}
+
+const tempPasswordStore = new Map<string, TempPasswordEntry>();
+
+function sweepExpiredTempPasswords(): void {
+  const now = Date.now();
+  for (const [token, entry] of tempPasswordStore.entries()) {
+    if (entry.expiresAt <= now) {
+      tempPasswordStore.delete(token);
+    }
+  }
+}
+
+function generateTempPassword(): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = upper + lower + digits;
+  const bytes = crypto.randomBytes(10);
+  const chars = [
+    upper[bytes[0] % upper.length],
+    lower[bytes[1] % lower.length],
+    digits[bytes[2] % digits.length],
+    ...Array.from(bytes.slice(3), (b) => all[b % all.length]),
+  ];
+  const shuffleBytes = crypto.randomBytes(chars.length);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = shuffleBytes[i] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+export interface AccountImportSummary extends ImportSummary {
+  tempPasswordToken?: string;
+}
+
+export interface AccountImportPreviewRow {
+  row: number;
+  name: string;
+  username: string;
+  role: string;
+  phone: string;
+  status: string;
+  action: 'CREATE' | 'UPDATE' | 'ERROR';
+  error?: string;
+}
+
+export interface AccountImportPreviewResult {
+  totalRows: number;
+  validCount: number;
+  errorCount: number;
+  errors: ImportRowError[];
+  previewRows: AccountImportPreviewRow[];
+}
 
 const ROLE_TO_VI: Record<Role, string> = {
   HSSV: 'Học sinh sinh viên',
@@ -98,7 +160,7 @@ function hasHeader(headers: string[], aliases: string[]): boolean {
 }
 
 const PRIVATE_USER_PROJECTION =
-  '-passwordHash -cccdHash -sessionVersion -passwordChangeFailures -passwordChangeLockedUntil -loginFailures -loginLockedUntil';
+  '-passwordHash -cccdHash -sessionVersion -passwordChangeFailures -passwordChangeLockedUntil -loginFailures -loginLockedUntil -lastActivityAt';
 
 function sanitize(user: any) {
   const obj = user.toObject ? user.toObject() : { ...user };
@@ -109,6 +171,7 @@ function sanitize(user: any) {
   delete obj.passwordChangeLockedUntil;
   delete obj.loginFailures;
   delete obj.loginLockedUntil;
+  delete obj.lastActivityAt;
   return obj;
 }
 
@@ -367,7 +430,6 @@ export const accountsService = {
     ];
 
     if (options.template) {
-      columns.push({ header: 'Mật khẩu', key: 'password', width: 16 });
       const sampleRows = [
         {
           id: '',
@@ -382,7 +444,6 @@ export const accountsService = {
           status: 'Chờ duyệt',
           rejectReason: '',
           createdAt: '',
-          password: 'Password123',
         },
         {
           id: '',
@@ -393,11 +454,10 @@ export const accountsService = {
           birthYear: '',
           department: 'Khoa CNTT',
           phone: '0987654321',
-          cccd: '079190005678',
+          cccd: '',
           status: 'Đã duyệt',
           rejectReason: '',
           createdAt: '',
-          password: '',
         },
       ];
       return buildWorkbookBuffer('TaiKhoan', columns, sampleRows);
@@ -424,7 +484,7 @@ export const accountsService = {
       birthYear: u.birthYear ?? '',
       department: u.department ?? '',
       phone: u.phone,
-      cccd: '',
+      cccd: u.cccdLast4 ? `••••••••${u.cccdLast4}` : '—',
       status: u.isLocked
         ? 'Bị khóa'
         : ACCOUNT_STATUS_TO_VI[u.status as AccountStatus] ?? u.status,
@@ -443,14 +503,17 @@ export const accountsService = {
     return buildWorkbookBuffer('TaiKhoan', columns, rows);
   },
 
-  async importAccountsExcel(
-    buffer: Buffer,
-    actorId: string,
-    actorRole: Role
-  ): Promise<ImportSummary> {
+  async previewImportAccountsExcel(
+    buffer: Buffer
+  ): Promise<AccountImportPreviewResult> {
     const { headers, rows } = await parseFirstSheet(buffer);
     if (rows.length === 0) {
       throw Errors.validation('Tệp Excel không có dữ liệu tài khoản để nhập');
+    }
+    if (rows.length > MAX_MEMBER_IMPORT_ROWS) {
+      throw Errors.validation(
+        `Tệp Excel vượt quá giới hạn tối đa ${MAX_MEMBER_IMPORT_ROWS.toLocaleString('vi-VN')} dòng mỗi lần nhập`
+      );
     }
 
     const hasName = hasHeader(headers, ['ho ten', 'ho va ten', 'ten', 'name']);
@@ -464,6 +527,208 @@ export const accountsService = {
     }
 
     const errors: ImportRowError[] = [];
+    const previewRows: AccountImportPreviewRow[] = [];
+    let validCount = 0;
+    const currentYear = new Date().getFullYear();
+
+    for (const { rowNumber, values } of rows) {
+      const idRaw = pickField(values, ['ma tai khoan', 'ma', 'id']);
+      const name = pickField(values, ['ho ten', 'ho va ten', 'ten', 'name']);
+      const username = pickField(values, ['ten dang nhap', 'username', 'tai khoan']).trim();
+      const roleRaw = pickField(values, ['vai tro', 'role']);
+      const className = pickField(values, ['lop', 'classname', 'class']);
+      const birthYearRaw = pickField(values, ['nam sinh', 'birthyear']);
+      const department = pickField(values, ['khoa don vi', 'khoa', 'don vi', 'department', 'dept']);
+      const phone = normalizePhoneCell(
+        pickField(values, ['sdt', 'so dien thoai', 'dien thoai', 'phone'])
+      );
+      const cccd = normalizeCccdCell(pickField(values, ['so cccd', 'cccd']));
+      const statusRaw = pickField(values, ['trang thai', 'status']);
+      const rejectReason = pickField(values, ['ly do tu choi', 'rejectreason', 'reason']);
+
+      const pushError = (message: string) => {
+        errors.push({ row: rowNumber, message });
+        previewRows.push({
+          row: rowNumber,
+          name,
+          username,
+          role: roleRaw,
+          phone,
+          status: statusRaw || 'Chờ duyệt',
+          action: 'ERROR',
+          error: message,
+        });
+      };
+
+      if (name.length < 2 || name.length > 100) {
+        pushError('Họ tên phải từ 2–100 ký tự');
+        continue;
+      }
+
+      if (!USERNAME_REGEX.test(username)) {
+        pushError(
+          'Tên đăng nhập gồm 4–30 ký tự không dấu, bắt đầu bằng chữ hoặc số (BR-71)'
+        );
+        continue;
+      }
+      const usernameLower = username.toLowerCase();
+
+      if (!/^0\d{9}$/.test(phone)) {
+        pushError('SĐT phải gồm 10 chữ số, bắt đầu bằng 0');
+        continue;
+      }
+
+      const parsedRole = parseBorrowerRole(roleRaw);
+      if (!parsedRole.role) {
+        pushError(parsedRole.error!);
+        continue;
+      }
+      const role = parsedRole.role;
+
+      const parsedStatus = parseAccountStatus(statusRaw);
+      if (!parsedStatus.status) {
+        pushError(parsedStatus.error!);
+        continue;
+      }
+      const status = parsedStatus.status;
+
+      if (status === 'REJECTED' && rejectReason.trim().length < 10) {
+        pushError(
+          'Tài khoản trạng thái Bị từ chối cần lý do từ chối tối thiểu 10 ký tự'
+        );
+        continue;
+      }
+
+      if (role === 'HSSV') {
+        if (!className) {
+          pushError('Học sinh sinh viên cần nhập Lớp');
+          continue;
+        }
+        if (!/^\d{4}$/.test(birthYearRaw) || Number(birthYearRaw) > currentYear) {
+          pushError('Năm sinh gồm 4 chữ số và không lớn hơn năm hiện tại');
+          continue;
+        }
+      } else if (!department) {
+        pushError('Vai trò CB/NV/GV cần nhập Khoa/Đơn vị');
+        continue;
+      }
+
+      if (cccd && !/^\d{12}$/.test(cccd)) {
+        pushError('Số CCCD phải gồm đúng 12 chữ số');
+        continue;
+      }
+
+      const cccdHash = cccd ? hashCccd(cccd) : undefined;
+
+      let existing = null;
+      if (idRaw) {
+        if (mongoose.Types.ObjectId.isValid(idRaw)) {
+          existing = await UserModel.findById(idRaw).lean();
+        }
+        if (!existing) {
+          existing = await UserModel.findOne({ legacyId: idRaw }).lean();
+        }
+      }
+      if (!existing) {
+        const lookupOr: Record<string, unknown>[] = [{ usernameLower }, { phone }];
+        if (cccdHash) lookupOr.push({ cccdHash });
+        existing = await UserModel.findOne({ $or: lookupOr }).lean();
+      }
+
+      if (existing) {
+        if (!BORROWER_ROLES.includes(existing.role as BorrowerRole)) {
+          pushError('Không được phép cập nhật tài khoản nội bộ (TT/PHT/AD)');
+          continue;
+        }
+        const phoneOwner = await UserModel.findOne({
+          phone,
+          _id: { $ne: existing._id },
+        }).lean();
+        if (phoneOwner) {
+          pushError(`SĐT ${phone} đã thuộc tài khoản khác`);
+          continue;
+        }
+        if (cccdHash) {
+          const cccdOwner = await UserModel.findOne({
+            cccdHash,
+            _id: { $ne: existing._id },
+          }).lean();
+          if (cccdOwner) {
+            pushError('Số CCCD đã thuộc tài khoản khác');
+            continue;
+          }
+        }
+        validCount++;
+        previewRows.push({
+          row: rowNumber,
+          name,
+          username,
+          role,
+          phone,
+          status,
+          action: 'UPDATE',
+        });
+        continue;
+      }
+
+      if (role === 'HSSV' && (!cccd || !cccdHash)) {
+        pushError('Học sinh sinh viên tạo mới bắt buộc có Số CCCD gồm đúng 12 chữ số');
+        continue;
+      }
+
+      validCount++;
+      previewRows.push({
+        row: rowNumber,
+        name,
+        username,
+        role,
+        phone,
+        status,
+        action: 'CREATE',
+      });
+    }
+
+    return {
+      totalRows: rows.length,
+      validCount,
+      errorCount: errors.length,
+      errors,
+      previewRows,
+    };
+  },
+
+  async importAccountsExcel(
+    buffer: Buffer,
+    actorId: string,
+    actorRole: Role
+  ): Promise<AccountImportSummary> {
+    const { headers, rows } = await parseFirstSheet(buffer);
+    if (rows.length === 0) {
+      throw Errors.validation('Tệp Excel không có dữ liệu tài khoản để nhập');
+    }
+    if (rows.length > MAX_MEMBER_IMPORT_ROWS) {
+      throw Errors.validation(
+        `Tệp Excel vượt quá giới hạn tối đa ${MAX_MEMBER_IMPORT_ROWS.toLocaleString('vi-VN')} dòng mỗi lần nhập`
+      );
+    }
+
+    const hasName = hasHeader(headers, ['ho ten', 'ho va ten', 'ten', 'name']);
+    const hasUsername = hasHeader(headers, ['ten dang nhap', 'username', 'tai khoan']);
+    const hasPhone = hasHeader(headers, ['sdt', 'so dien thoai', 'dien thoai', 'phone']);
+    const hasRole = hasHeader(headers, ['vai tro', 'role']);
+    if (!hasName || !hasUsername || !hasPhone || !hasRole) {
+      throw Errors.validation(
+        'Thiếu cột bắt buộc trong tệp Excel (cần có: Họ tên, Tên đăng nhập, SĐT, Vai trò)'
+      );
+    }
+
+    const errors: ImportRowError[] = [];
+    const createdCredentials: Array<{
+      name: string;
+      username: string;
+      phone: string;
+      tempPassword: string;
+    }> = [];
     let createdCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
@@ -608,6 +873,7 @@ export const accountsService = {
             continue;
           }
           existing.cccdHash = cccdHash;
+          existing.cccdLast4 = cccd.slice(-4);
         }
 
         existing.name = name;
@@ -623,20 +889,18 @@ export const accountsService = {
         continue;
       }
 
-      if (!cccd || !cccdHash) {
+      if (role === 'HSSV' && (!cccd || !cccdHash)) {
         errors.push({
           row: rowNumber,
-          message: 'Tài khoản tạo mới bắt buộc có Số CCCD gồm đúng 12 chữ số',
+          message: 'Học sinh sinh viên tạo mới bắt buộc có Số CCCD gồm đúng 12 chữ số',
         });
         skippedCount++;
         continue;
       }
 
       let rawPassword = password.trim();
-      let mustChangePassword = false;
       if (!rawPassword) {
-        rawPassword = 'clib1234';
-        mustChangePassword = true;
+        rawPassword = generateTempPassword();
       } else if (
         rawPassword.length < 8 ||
         !/[A-Za-z]/.test(rawPassword) ||
@@ -656,7 +920,7 @@ export const accountsService = {
         username,
         usernameLower,
         phone,
-        cccdHash,
+        ...(cccdHash ? { cccdHash, cccdLast4: cccd.slice(-4) } : {}),
         passwordHash,
         role,
         status,
@@ -666,10 +930,37 @@ export const accountsService = {
         department: role === 'HSSV' ? undefined : department,
         rejectReason: status === 'REJECTED' ? rejectReason.trim() : undefined,
         consentAt: new Date(),
-        mustChangePassword,
+        mustChangePassword: true,
         sessionVersion: 0,
       });
+      createdCredentials.push({
+        name,
+        username,
+        phone,
+        tempPassword: rawPassword,
+      });
       createdCount++;
+    }
+
+    let tempPasswordToken: string | undefined;
+    if (createdCredentials.length > 0) {
+      sweepExpiredTempPasswords();
+      const tempCols: ExcelColumnDef[] = [
+        { header: 'Họ tên', key: 'name', width: 26 },
+        { header: 'Tên đăng nhập', key: 'username', width: 20 },
+        { header: 'SĐT', key: 'phone', width: 15, numFmt: '@' },
+        { header: 'Mật khẩu tạm', key: 'tempPassword', width: 18, numFmt: '@' },
+      ];
+      const tempBuffer = await buildWorkbookBuffer(
+        'MatKhauTam',
+        tempCols,
+        createdCredentials
+      );
+      tempPasswordToken = crypto.randomBytes(24).toString('hex');
+      tempPasswordStore.set(tempPasswordToken, {
+        buffer: tempBuffer,
+        expiresAt: Date.now() + TEMP_PASSWORD_TTL_MS,
+      });
     }
 
     await auditService.log({
@@ -687,7 +978,79 @@ export const accountsService = {
       updatedCount,
       skippedCount,
       errors,
+      ...(tempPasswordToken ? { tempPasswordToken } : {}),
     };
+  },
+
+  consumeTempPasswordFile(token: string): Buffer {
+    sweepExpiredTempPasswords();
+    const entry = tempPasswordStore.get(token);
+    if (!entry) {
+      throw new AppError(
+        410,
+        'TEMP_PASSWORD_TOKEN_EXPIRED',
+        'Tệp mật khẩu tạm không tồn tại, đã được tải xuống hoặc đã hết hạn.'
+      );
+    }
+    tempPasswordStore.delete(token);
+    return entry.buffer;
+  },
+
+  async librarianResetPassword(
+    targetUserId: string,
+    newPassword: string,
+    actorId: string
+  ) {
+    assertValidObjectId(targetUserId, 'userId');
+    const user = await UserModel.findById(targetUserId);
+    if (!user) throw Errors.notFound('User');
+
+    if (!BORROWER_ROLES.includes(user.role as BorrowerRole)) {
+      throw Errors.forbidden(
+        'Thủ thư chỉ được đặt lại mật khẩu cho tài khoản người mượn.'
+      );
+    }
+    if (user.isLocked) {
+      throw Errors.conflict(
+        'ACCOUNT_LOCKED',
+        'Tài khoản đang bị khóa, không thể đặt lại mật khẩu.'
+      );
+    }
+    if (
+      newPassword.length < 8 ||
+      !/[A-Za-z]/.test(newPassword) ||
+      !/\d/.test(newPassword)
+    ) {
+      throw Errors.validation(
+        'Mật khẩu tối thiểu 8 ký tự, có cả chữ và số (BR-06)'
+      );
+    }
+
+    user.passwordHash = await bcrypt.hash(newPassword, 10);
+    user.mustChangePassword = true;
+    user.loginFailures = 0;
+    user.loginLockedUntil = null;
+    user.passwordChangeFailures = 0;
+    user.passwordChangeLockedUntil = null;
+    user.sessionVersion = (user.sessionVersion ?? 0) + 1;
+    await user.save();
+
+    await auditService.log({
+      actorId,
+      actorRole: 'TT',
+      action: 'LIBRARIAN_RESET_PASSWORD',
+      targetType: 'User',
+      targetId: targetUserId,
+    });
+
+    await notificationService.notify(
+      targetUserId,
+      'PASSWORD_RESET',
+      'Thủ thư đã đặt lại mật khẩu tài khoản của bạn. Vui lòng đổi mật khẩu mới sau khi đăng nhập.',
+      'account'
+    );
+
+    return sanitize(user);
   },
 
   async adminCreateUser(
@@ -695,7 +1058,7 @@ export const accountsService = {
       name: string;
       username: string;
       phone: string;
-      cccd: string;
+      cccd?: string;
       password: string;
       role: Role;
       className?: string;
@@ -715,9 +1078,26 @@ export const accountsService = {
       throw Errors.conflict('USERNAME_ALREADY_EXISTS', 'Tên đăng nhập đã được sử dụng');
     }
 
-    const cccdHash = hashCccd(input.cccd);
+    const cleanCccd = input.cccd ? input.cccd.replace(/\s+/g, '').trim() : '';
+    if (input.role === 'HSSV' && !cleanCccd) {
+      throw Errors.validation(
+        'Học sinh sinh viên bắt buộc nhập số CCCD gồm đúng 12 chữ số'
+      );
+    }
+    let cccdHash: string | undefined;
+    let cccdLast4: string | undefined;
+    if (cleanCccd) {
+      if (!/^\d{12}$/.test(cleanCccd)) {
+        throw Errors.validation('Số CCCD gồm đúng 12 chữ số');
+      }
+      cccdHash = hashCccd(cleanCccd);
+      cccdLast4 = cleanCccd.slice(-4);
+    }
+
+    const orConditions: Record<string, unknown>[] = [{ phone: input.phone }];
+    if (cccdHash) orConditions.push({ cccdHash });
     const existing = await UserModel.findOne({
-      $or: [{ phone: input.phone }, { cccdHash }],
+      $or: orConditions,
     });
     if (existing) {
       throw Errors.conflict('ACCOUNT_ALREADY_EXISTS', 'Phone or CCCD already exists');
@@ -729,7 +1109,7 @@ export const accountsService = {
       username: cleanUsername,
       usernameLower,
       phone: input.phone,
-      cccdHash,
+      ...(cccdHash ? { cccdHash, cccdLast4 } : {}),
       passwordHash,
       role: input.role,
       status: 'APPROVED',
@@ -781,6 +1161,26 @@ export const accountsService = {
         'CANNOT_SELF_CHANGE_ROLE',
         'Không thể tự đổi vai trò của chính mình.'
       );
+    }
+
+    const isLockingAdmin =
+      user.role === 'AD' && !user.isLocked && updates.isLocked === true;
+    const isDowngradingAdmin =
+      user.role === 'AD' &&
+      !user.isLocked &&
+      updates.role !== undefined &&
+      updates.role !== 'AD';
+    if (isLockingAdmin || isDowngradingAdmin) {
+      const activeAdminCount = await UserModel.countDocuments({
+        role: 'AD',
+        isLocked: false,
+      });
+      if (activeAdminCount <= 1) {
+        throw Errors.conflict(
+          'LAST_ADMIN_PROTECTED',
+          'Không thể khóa hoặc hạ quyền quản trị viên hoạt động cuối cùng của hệ thống.'
+        );
+      }
     }
 
     if (updates.isLocked === true) {

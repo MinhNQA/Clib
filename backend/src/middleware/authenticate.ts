@@ -1,7 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { Errors } from '../shared/errors.js';
+import { AppError, Errors } from '../shared/errors.js';
 import { UserModel } from '../modules/accounts/user.model.js';
+
+const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
+const ACTIVITY_UPDATE_THROTTLE_MS = 60 * 1000;
 
 export interface AuthPayload {
   userId: string;
@@ -48,7 +51,7 @@ export async function authenticate(
   try {
     const payload = jwt.verify(token, getJwtSecret()) as AuthPayload;
     const user = await UserModel.findById(payload.userId)
-      .select('sessionVersion isLocked role')
+      .select('sessionVersion isLocked role lastActivityAt')
       .lean();
     if (
       !user ||
@@ -58,6 +61,33 @@ export async function authenticate(
       next(Errors.unauthorized('Invalid or expired session'));
       return;
     }
+
+    const nowMs = Date.now();
+    const lastActivityMs = user.lastActivityAt
+      ? new Date(user.lastActivityAt).getTime()
+      : null;
+
+    if (lastActivityMs !== null && nowMs - lastActivityMs > INACTIVITY_TIMEOUT_MS) {
+      next(
+        new AppError(
+          401,
+          'SESSION_EXPIRED',
+          'Phiên đăng nhập đã hết hạn sau 30 phút không hoạt động'
+        )
+      );
+      return;
+    }
+
+    if (
+      lastActivityMs === null ||
+      nowMs - lastActivityMs >= ACTIVITY_UPDATE_THROTTLE_MS
+    ) {
+      UserModel.updateOne(
+        { _id: payload.userId },
+        { $set: { lastActivityAt: new Date(nowMs) } }
+      ).catch(() => {});
+    }
+
     req.user = { userId: payload.userId, role: user.role, sv: payload.sv };
     next();
   } catch {

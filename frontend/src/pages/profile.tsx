@@ -134,13 +134,14 @@ export function SettingsPage() {
 }
 
 function AvatarChangeCard() {
-  const { me, requestAvatarChange } = useStore();
+  const { me, requestAvatarChange, cancelAvatarChange } = useStore();
   const toast = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
 
   if (!me) return null;
 
@@ -183,6 +184,17 @@ function AvatarChangeCard() {
     }
     clearSelection();
     toast('Đã gửi yêu cầu đổi ảnh đại diện, chờ Thủ thư duyệt.', 'ok');
+  };
+
+  const handleCancelPending = async () => {
+    setCancelBusy(true);
+    const r = await cancelAvatarChange();
+    setCancelBusy(false);
+    if (!r.ok) {
+      toast(r.error ?? 'Không thể hủy yêu cầu đổi ảnh đại diện.', 'error');
+      return;
+    }
+    toast('Đã hủy yêu cầu đổi ảnh đại diện.', 'ok');
   };
 
   return (
@@ -234,8 +246,21 @@ function AvatarChangeCard() {
       )}
 
       {me.avatarStatus === 'PENDING' && (
-        <div className="hint-line">
-          Ảnh đại diện hiện tại vẫn được sử dụng cho đến khi Thủ thư chấp nhận ảnh mới. Bạn có thể gửi ảnh khác nếu muốn thay thế yêu cầu đang chờ.
+        <div className="stack" style={{ gap: 8 }}>
+          <div className="hint-line">
+            Ảnh đại diện hiện tại vẫn được sử dụng cho đến khi Thủ thư chấp nhận ảnh mới. Bạn có thể gửi ảnh khác nếu muốn thay thế yêu cầu đang chờ.
+          </div>
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              className="btn-sm"
+              disabled={cancelBusy || busy}
+              onClick={handleCancelPending}
+            >
+              {cancelBusy ? 'Đang hủy…' : 'Hủy yêu cầu đổi ảnh'}
+            </Button>
+          </div>
         </div>
       )}
 

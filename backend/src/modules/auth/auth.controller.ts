@@ -83,6 +83,19 @@ export const authController = {
     }
   },
 
+  async cancelAvatarRequest(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const user = await authService.cancelAvatarRequest(req.user!.userId);
+      res.json({ data: user });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async changePassword(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { token } = await authService.changePassword(

@@ -16,12 +16,24 @@ export function loanStatusBadge(s: ReturnType<typeof useStore>['state'], l: Loan
   return <Badge>{l.status}</Badge>;
 }
 
-// Lý do nút Mượn bị khóa (SCR-11, UC-05 E1–E5)
+// Lý do nút Mượn bị khóa (SCR-11, UC-05 E1–E5, BR-16)
 export function borrowBlockReason(s: ReturnType<typeof useStore>['state'], u: User, book: Book): string | null {
   if (!canBorrow(u)) return u.status === 'Bị từ chối' ? 'Hồ sơ bị từ chối — sửa và gửi lại' : 'Tài khoản đang chờ duyệt';
   if (userHasOverdue(s, u.id)) return 'Đang có sách quá hạn — trả trước khi mượn';
   if (userOpenLoans(s, u.id).length >= 2) return 'Đã đạt giới hạn 2 quyển';
-  if (s.loans.some((l) => l.userId === u.id && l.bookId === book.id && OPEN_LOAN_STATUSES.includes(l.status))) return 'Bạn đang giữ đầu sách này';
+  const normTitle = normalize(book.title);
+  const normCol = normalize(book.column);
+  if (
+    s.loans.some(
+      (l) =>
+        l.userId === u.id &&
+        OPEN_LOAN_STATUSES.includes(l.status) &&
+        (l.bookId === book.id ||
+          (normalize(l.bookTitle) === normTitle && normalize(l.bookLocation) === normCol))
+    )
+  ) {
+    return 'Bạn đang giữ đầu sách này';
+  }
   if (available(s, book.id) < 1) return 'Sách đã hết';
   return null;
 }
