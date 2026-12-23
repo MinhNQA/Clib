@@ -1,9 +1,34 @@
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/validate.js';
+import { Errors } from '../../shared/errors.js';
 import { loansController } from './loans.controller.js';
+
+function authorizeCronOrAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  const cronSecret = process.env.CRON_SECRET;
+  const authHeader = req.headers.authorization;
+  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
+    next();
+    return;
+  }
+  authenticate(req, res, (err?: unknown) => {
+    if (err) {
+      next(err);
+      return;
+    }
+    if (req.user?.role !== 'AD') {
+      next(Errors.forbidden());
+      return;
+    }
+    next();
+  });
+}
 
 export const loansRouter = Router();
 
@@ -98,4 +123,15 @@ loansRouter.post(
   authenticate,
   authorize('TT'),
   loansController.returnDirect
+);
+loansRouter.post(
+  '/staff/loans/auto-cancel-expired',
+  authenticate,
+  authorize('TT', 'AD'),
+  loansController.autoCancelExpired
+);
+loansRouter.get(
+  '/cron/auto-cancel-loans',
+  authorizeCronOrAdmin,
+  loansController.autoCancelExpired
 );

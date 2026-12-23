@@ -729,6 +729,15 @@ export const accountsService = {
       phone: string;
       tempPassword: string;
     }> = [];
+    const pendingUpdates: Array<{
+      filter: Record<string, unknown>;
+      setFields: Record<string, unknown>;
+      unsetFields: Record<string, 1>;
+    }> = [];
+    const pendingCreates: Array<Record<string, unknown>> = [];
+    const batchUsernames = new Set<string>();
+    const batchPhones = new Set<string>();
+    const batchCccdHashes = new Set<string>();
     let createdCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
@@ -876,16 +885,71 @@ export const accountsService = {
           existing.cccdLast4 = cccd.slice(-4);
         }
 
-        existing.name = name;
-        existing.phone = phone;
-        existing.role = role;
-        existing.status = status;
-        existing.rejectReason = status === 'REJECTED' ? rejectReason.trim() : undefined;
-        existing.className = role === 'HSSV' ? className : undefined;
-        existing.birthYear = role === 'HSSV' ? birthYear : undefined;
-        existing.department = role === 'HSSV' ? undefined : department;
-        await existing.save();
+        const setFields: Record<string, unknown> = {
+          name,
+          phone,
+          role,
+          status,
+          className: role === 'HSSV' ? className : undefined,
+          birthYear: role === 'HSSV' ? birthYear : undefined,
+          department: role === 'HSSV' ? undefined : department,
+        };
+        const unsetFields: Record<string, 1> = {};
+        if (status === 'REJECTED') {
+          setFields.rejectReason = rejectReason.trim();
+        } else {
+          unsetFields.rejectReason = 1;
+        }
+        if (cccdHash) {
+          setFields.cccdHash = cccdHash;
+          setFields.cccdLast4 = cccd.slice(-4);
+          batchCccdHashes.add(cccdHash);
+        }
+        if (role === 'HSSV') {
+          unsetFields.department = 1;
+        } else {
+          unsetFields.className = 1;
+          unsetFields.birthYear = 1;
+        }
+
+        if (batchPhones.has(phone)) {
+          errors.push({ row: rowNumber, message: `SĐT ${phone} bị trùng lặp trong tệp Excel` });
+          skippedCount++;
+          continue;
+        }
+        batchPhones.add(phone);
+        batchUsernames.add(existing.usernameLower || usernameLower);
+        pendingUpdates.push({
+          filter: { _id: existing._id },
+          setFields,
+          unsetFields,
+        });
         updatedCount++;
+        continue;
+      }
+
+      if (batchUsernames.has(usernameLower)) {
+        errors.push({
+          row: rowNumber,
+          message: `Tên đăng nhập "${username}" bị trùng lặp trong tệp Excel`,
+        });
+        skippedCount++;
+        continue;
+      }
+      if (batchPhones.has(phone)) {
+        errors.push({
+          row: rowNumber,
+          message: `SĐT ${phone} bị trùng lặp trong tệp Excel`,
+        });
+        skippedCount++;
+        continue;
+      }
+      if (cccdHash && batchCccdHashes.has(cccdHash)) {
+        errors.push({
+          row: rowNumber,
+          message: 'Số CCCD bị trùng lặp trong tệp Excel',
+        });
+        skippedCount++;
         continue;
       }
 
@@ -915,7 +979,10 @@ export const accountsService = {
       }
 
       const passwordHash = await bcrypt.hash(rawPassword, 10);
-      await UserModel.create({
+      batchUsernames.add(usernameLower);
+      batchPhones.add(phone);
+      if (cccdHash) batchCccdHashes.add(cccdHash);
+      pendingCreates.push({
         name,
         username,
         usernameLower,
@@ -940,6 +1007,26 @@ export const accountsService = {
         tempPassword: rawPassword,
       });
       createdCount++;
+    }
+
+    if (pendingUpdates.length > 0 || pendingCreates.length > 0) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          for (const op of pendingUpdates) {
+            const updateDoc: Record<string, unknown> = { $set: op.setFields };
+            if (Object.keys(op.unsetFields).length > 0) {
+              updateDoc.$unset = op.unsetFields;
+            }
+            await UserModel.updateOne(op.filter, updateDoc, { session });
+          }
+          if (pendingCreates.length > 0) {
+            await UserModel.insertMany(pendingCreates, { session, ordered: true });
+          }
+        });
+      } finally {
+        await session.endSession();
+      }
     }
 
     let tempPasswordToken: string | undefined;

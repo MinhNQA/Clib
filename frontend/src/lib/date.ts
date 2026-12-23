@@ -34,6 +34,29 @@ export function nextWorkday(iso: string, holidays?: string[]): string {
   }
 }
 
+// Cộng thêm N ngày làm việc (bỏ T7, CN và ngày nghỉ) — tự hủy sau 2 ngày làm việc (BR-67).
+export function addWorkingDays(
+  iso: string,
+  workingDays: number,
+  holidays?: string[]
+): string {
+  const holidaySet =
+    holidays && holidays.length > 0
+      ? new Set(holidays.map((h) => h.slice(0, 10)))
+      : null;
+  let cur = iso.slice(0, 10);
+  let counted = 0;
+  while (counted < workingDays) {
+    cur = addDays(cur, 1);
+    const [y, m, d] = cur.split('-').map(Number);
+    const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    if (wd !== 0 && wd !== 6 && (!holidaySet || !holidaySet.has(cur))) {
+      counted++;
+    }
+  }
+  return cur;
+}
+
 const utcMs = (iso: string) => {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
   return Date.UTC(y, m - 1, d);

@@ -3,9 +3,12 @@ import { BookModel, BookType } from './book.model.js';
 import {
   CatalogOptionModel,
   CatalogOptionKind,
+  canonicalBookCodeKey,
+  cleanBookCode,
   cleanCatalogName,
   hasVietnameseDiacritics,
   normalizeCatalogKey,
+  validateBookCodeColumnMatch,
 } from './catalog-option.model.js';
 import { LoanModel, OPEN_LOAN_STATUSES } from '../loans/loan.model.js';
 import { assertValidObjectId, Errors } from '../../shared/errors.js';
@@ -165,19 +168,23 @@ export const catalogService = {
     actorId: string,
     actorRole: Role
   ) {
-    const trimmedCode = input.code.trim();
-    const duplicate = await BookModel.findOne({
-      active: true,
-      code: { $regex: `^${escapeRegex(trimmedCode)}$`, $options: 'i' },
-    }).lean();
-    if (duplicate) {
-      throw Errors.conflict('DUPLICATE_BOOK_CODE', 'Book code already exists');
+    const cleanedCode = cleanBookCode(input.code);
+    const colMismatch = validateBookCodeColumnMatch(cleanedCode, input.column);
+    if (colMismatch) {
+      throw Errors.validation(colMismatch);
+    }
+    const targetCodeKey = canonicalBookCodeKey(cleanedCode);
+    const activeCodes = await BookModel.find({ active: true })
+      .select('code')
+      .lean();
+    if (activeCodes.some((b) => canonicalBookCodeKey(b.code) === targetCodeKey)) {
+      throw Errors.conflict('DUPLICATE_BOOK_CODE', 'Mã sách đã tồn tại (BR-44)');
     }
 
     const col = await resolveAndEnsureOption('COLUMN', input.column);
     const bookType = await resolveAndEnsureOption('GENRE', input.type);
     const book = await BookModel.create({
-      code: trimmedCode,
+      code: cleanedCode,
       column: col,
       location: col,
       title: input.title.trim(),
@@ -237,17 +244,33 @@ export const catalogService = {
 
     const setFields: Record<string, unknown> = {};
 
+    const effectiveCode =
+      updates.code !== undefined ? cleanBookCode(updates.code) : existing.code;
+    const effectiveColumn =
+      updates.column !== undefined ? updates.column : existing.column;
+
+    if (updates.code !== undefined || updates.column !== undefined) {
+      const colMismatch = validateBookCodeColumnMatch(
+        effectiveCode,
+        effectiveColumn
+      );
+      if (colMismatch) {
+        throw Errors.validation(colMismatch);
+      }
+    }
+
     if (updates.code !== undefined) {
-      const trimmedCode = updates.code.trim();
-      const duplicate = await BookModel.findOne({
+      const targetCodeKey = canonicalBookCodeKey(effectiveCode);
+      const otherBooks = await BookModel.find({
         _id: { $ne: existing._id },
         active: true,
-        code: { $regex: `^${escapeRegex(trimmedCode)}$`, $options: 'i' },
-      }).lean();
-      if (duplicate) {
-        throw Errors.conflict('DUPLICATE_BOOK_CODE', 'Book code already exists');
+      })
+        .select('code')
+        .lean();
+      if (otherBooks.some((b) => canonicalBookCodeKey(b.code) === targetCodeKey)) {
+        throw Errors.conflict('DUPLICATE_BOOK_CODE', 'Mã sách đã tồn tại (BR-44)');
       }
-      setFields.code = trimmedCode;
+      setFields.code = effectiveCode;
     }
 
     if (updates.column !== undefined) {
@@ -418,7 +441,7 @@ export const catalogService = {
         legacyIdMap.set(b.legacyId, entry);
       }
       if (b.active && b.code) {
-        codeMap.set(b.code.trim().toLowerCase(), idStr);
+        codeMap.set(canonicalBookCodeKey(b.code), idStr);
       }
     }
 
@@ -502,7 +525,14 @@ export const catalogService = {
         continue;
       }
       const totalCopies = Number(totalRaw);
-      const codeLower = code.trim().toLowerCase();
+      const cleanedCode = cleanBookCode(code);
+      const colMismatch = validateBookCodeColumnMatch(cleanedCode, column);
+      if (colMismatch) {
+        errors.push({ row: rowNumber, message: colMismatch });
+        skippedCount++;
+        continue;
+      }
+      const codeLower = canonicalBookCodeKey(cleanedCode);
       const canonicalColumn = resolveImportOption('COLUMN', column);
       const canonicalType = resolveImportOption('GENRE', parsedType.type);
 
@@ -546,12 +576,12 @@ export const catalogService = {
           continue;
         }
 
-        const oldCodeLower = existing.code.trim().toLowerCase();
+        const oldCodeLower = canonicalBookCodeKey(existing.code);
         if (oldCodeLower && oldCodeLower !== codeLower && codeMap.get(oldCodeLower) === existingIdStr) {
           codeMap.delete(oldCodeLower);
         }
         codeMap.set(codeLower, existingIdStr);
-        existing.code = code;
+        existing.code = cleanedCode;
         existing.active = true;
 
         bulkOps.push({
@@ -559,7 +589,7 @@ export const catalogService = {
             filter: { _id: existing._id },
             update: {
               $set: {
-                code,
+                code: cleanedCode,
                 column: canonicalColumn,
                 location: canonicalColumn,
                 title,
@@ -579,7 +609,7 @@ export const catalogService = {
       bulkOps.push({
         insertOne: {
           document: {
-            code,
+            code: cleanedCode,
             column: canonicalColumn,
             location: canonicalColumn,
             title,

@@ -193,4 +193,17 @@ export const loansController = {
       next(err);
     }
   },
+
+  async autoCancelExpired(
+    _req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const result = await loansService.autoCancelExpiredPendingLoans();
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  },
 };

@@ -47,6 +47,8 @@ export const openApiSpec = {
     '/staff/loans/{id}/return/approve': { post: { summary: 'Confirm physical return (TT)' } },
     '/staff/loans/{id}/return/reject': { post: { summary: 'Reject return request (TT)' } },
     '/staff/loans/{id}/return-direct': { post: { summary: 'Directly return active loan on behalf of borrower (TT)' } },
+    '/staff/loans/auto-cancel-expired': { post: { summary: 'Auto-cancel pending borrow requests older than 2 working days (TT, AD, BR-67)' } },
+    '/cron/auto-cancel-loans': { get: { summary: 'Cron endpoint to auto-cancel expired pending borrow requests (CRON_SECRET or AD, BR-67)' } },
     '/staff/accounts': { get: { summary: 'List accounts for review (TT, PHT, AD)' } },
     '/staff/accounts/export': { get: { summary: 'Export borrower accounts or sample template to Excel (TT, PHT, AD)' } },
     '/staff/accounts/import/preview': { post: { summary: 'Preview and validate borrower accounts Excel import (TT, PHT, AD)' } },

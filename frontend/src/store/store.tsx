@@ -21,13 +21,16 @@ import type {
   User,
 } from '../types';
 import { OPEN_LOAN_STATUSES } from '../types';
-import { addDays, diffDays, nextWorkday, todayISO } from '../lib/date';
+import { addDays, addWorkingDays, diffDays, nextWorkday, todayISO } from '../lib/date';
 import { api, ApiError, APP_MODE } from '../lib/api';
 import {
+  canonicalBookCodeKey,
+  cleanBookCode,
   cleanCatalogName,
   hasVietnameseDiacritics,
   normalize,
   normalizeCatalogKey,
+  validateBookCodeColumnMatch,
 } from '../lib/text';
 import {
   SEED_BOOKS,
@@ -450,6 +453,54 @@ const defaultDemoState = (): State => ({
   authLoading: false,
 });
 
+function autoCancelDemoLoans(
+  prev: State,
+  refISO: string
+): State {
+  const holidayDates = prev.holidays.map((h) => h.date);
+  const expired = prev.loans.filter((l) => {
+    if (l.status !== 'Chờ duyệt mượn') return false;
+    const deadline = addWorkingDays(l.requestedAt.slice(0, 10), 2, holidayDates);
+    return refISO > deadline;
+  });
+  if (expired.length === 0) return prev;
+
+  const expiredIds = new Set(expired.map((l) => l.id));
+  const nowIso = `${refISO}T00:00:00`;
+  const newNotifs: Notification[] = expired.map((l, idx) => ({
+    id: `N_AUTO_${Date.now()}_${idx}`,
+    userId: l.userId,
+    text: `Yêu cầu mượn sách "${l.bookTitle}" đã tự động hủy do quá 2 ngày làm việc chưa được duyệt.`,
+    createdAt: nowIso,
+    read: false,
+    target: 'history',
+  }));
+  const newLogs: LogEntry[] = expired.map((l, idx) => ({
+    id: `L_AUTO_${Date.now()}_${idx}`,
+    time: nowIso,
+    actor: 'Hệ thống',
+    actorRole: 'SYSTEM',
+    action: 'Tự động hủy yêu cầu mượn quá hạn chờ',
+    target: l.bookTitle,
+    reason: 'Quá 2 ngày làm việc chưa được Thủ thư duyệt (BR-67)',
+  }));
+  return {
+    ...prev,
+    loans: prev.loans.map((l) =>
+      expiredIds.has(l.id)
+        ? {
+            ...l,
+            status: 'Đã hủy',
+            rejectReason:
+              'Tự động hủy do quá 2 ngày làm việc chưa được duyệt (BR-67)',
+          }
+        : l
+    ),
+    notifications: [...newNotifs, ...prev.notifications],
+    logs: [...newLogs, ...prev.logs],
+  };
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>(() => emptyState());
   const [meUser, setMeUser] = useState<User | null>(null);
@@ -480,23 +531,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             type: (gk && genSync.canonicalMap.get(gk)) || b.type,
           };
         });
-        hydrated = {
-          ...emptyState(),
-          users:
-            saved.users && saved.users.length > 0
-              ? saved.users.map(normalizeSavedUser)
-              : SEED_USERS,
-          books: normalizedBooks,
-          columns: colSync.options,
-          genres: genSync.options,
-          loans: saved.loans ?? SEED_LOANS,
-          notifications: saved.notifications ?? SEED_NOTIFICATIONS,
-          logs: saved.logs ?? SEED_LOGS,
-          holidays: Array.isArray(saved.holidays) ? saved.holidays : [],
-          sessionUserId: saved.sessionUserId ?? null,
-          today: saved.today ?? todayISO(),
-          authLoading: false,
-        };
+        hydrated = autoCancelDemoLoans(
+          {
+            ...emptyState(),
+            users:
+              saved.users && saved.users.length > 0
+                ? saved.users.map(normalizeSavedUser)
+                : SEED_USERS,
+            books: normalizedBooks,
+            columns: colSync.options,
+            genres: genSync.options,
+            loans: saved.loans ?? SEED_LOANS,
+            notifications: saved.notifications ?? SEED_NOTIFICATIONS,
+            logs: saved.logs ?? SEED_LOGS,
+            holidays: Array.isArray(saved.holidays) ? saved.holidays : [],
+            sessionUserId: saved.sessionUserId ?? null,
+            today: saved.today ?? todayISO(),
+            authLoading: false,
+          },
+          saved.today ?? todayISO()
+        );
       } else {
         hydrated = defaultDemoState();
       }
@@ -2387,16 +2441,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     addBook: async (b) => {
+      const cleanedCode = cleanBookCode(b.code);
       if (APP_MODE === 'demo') {
+        const colErr = validateBookCodeColumnMatch(cleanedCode, b.column);
+        if (colErr) return { ok: false, error: colErr };
+        const codeKey = canonicalBookCodeKey(cleanedCode);
         const dup = state.books.some(
-          (x) => x.code.trim().toLowerCase() === b.code.trim().toLowerCase()
+          (x) => canonicalBookCodeKey(x.code) === codeKey
         );
-        if (dup) return { ok: false, error: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.' };
+        if (dup) return { ok: false, error: 'Mã sách này đã tồn tại (BR-44), vui lòng nhập mã khác.' };
         const colRes = ensureDemoOption(state.columns, 'COLUMN', b.column);
         const genRes = ensureDemoOption(state.genres, 'GENRE', b.type);
         const nextBook: Book = {
           id: `B${Date.now()}`,
-          code: b.code.trim(),
+          code: cleanedCode,
           column: colRes.canonicalName,
           title: b.title.trim(),
           type: genRes.canonicalName,
@@ -2413,7 +2471,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return runMutation(async () => {
         await api.post('/staff/books', {
-          code: b.code.trim(),
+          code: cleanedCode,
           column: b.column.trim(),
           title: b.title.trim(),
           type: b.type.trim(),
@@ -2424,11 +2482,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     updateBook: async (id, b) => {
+      const cleanedCode = cleanBookCode(b.code);
       if (APP_MODE === 'demo') {
+        const colErr = validateBookCodeColumnMatch(cleanedCode, b.column);
+        if (colErr) return { ok: false, error: colErr };
+        const codeKey = canonicalBookCodeKey(cleanedCode);
         const dup = state.books.some(
-          (x) => x.id !== id && x.code.trim().toLowerCase() === b.code.trim().toLowerCase()
+          (x) => x.id !== id && canonicalBookCodeKey(x.code) === codeKey
         );
-        if (dup) return { ok: false, error: 'Mã sách này đã tồn tại, vui lòng nhập mã khác.' };
+        if (dup) return { ok: false, error: 'Mã sách này đã tồn tại (BR-44), vui lòng nhập mã khác.' };
         const open = openCount(state, id);
         if (b.total < open) {
           return { ok: false, error: `Số lượng không được nhỏ hơn số giao dịch mở (${open}).` };
@@ -2443,7 +2505,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             x.id === id
               ? {
                   ...x,
-                  code: b.code.trim(),
+                  code: cleanedCode,
                   column: colRes.canonicalName,
                   title: b.title.trim(),
                   type: genRes.canonicalName,
@@ -2457,7 +2519,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return runMutation(async () => {
         await api.patch(`/staff/books/${id}`, {
-          code: b.code.trim(),
+          code: cleanedCode,
           column: b.column.trim(),
           title: b.title.trim(),
           type: b.type.trim(),
@@ -2671,7 +2733,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
 
     setToday: (iso) => {
-      setState((prev) => ({ ...prev, today: iso }));
+      setState((prev) =>
+        APP_MODE === 'demo'
+          ? autoCancelDemoLoans({ ...prev, today: iso }, iso)
+          : { ...prev, today: iso }
+      );
     },
 
     resetDemo: () => {

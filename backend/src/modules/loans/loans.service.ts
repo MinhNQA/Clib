@@ -28,6 +28,27 @@ function computeDueDate(from: Date, holidayDates: Set<string> = new Set()): Date
   return due;
 }
 
+export function addWorkingDays(
+  fromDate: Date,
+  workingDays: number,
+  holidayDates: Set<string> = new Set()
+): string {
+  const vnDate = new Date(fromDate.getTime() + 7 * 60 * 60 * 1000);
+  const cur = new Date(
+    Date.UTC(vnDate.getUTCFullYear(), vnDate.getUTCMonth(), vnDate.getUTCDate())
+  );
+  let counted = 0;
+  while (counted < workingDays) {
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    const wd = cur.getUTCDay();
+    const iso = cur.toISOString().slice(0, 10);
+    if (wd !== 0 && wd !== 6 && !holidayDates.has(iso)) {
+      counted++;
+    }
+  }
+  return cur.toISOString().slice(0, 10);
+}
+
 async function validateAndCreateLoan(
   borrowerId: string,
   book: { _id: any; title: string; column?: string; location?: string; totalCopies: number },
@@ -528,5 +549,65 @@ export const loansService = {
     );
 
     return updated;
+  },
+
+  async autoCancelExpiredPendingLoans(referenceDate = new Date()) {
+    const holidayDates = await loadHolidayDateSet();
+    const vnRef = new Date(referenceDate.getTime() + 7 * 60 * 60 * 1000);
+    const refISO = vnRef.toISOString().slice(0, 10);
+
+    const pendingLoans = await LoanModel.find({
+      status: 'PENDING_BORROW',
+    })
+      .select('_id borrowerId bookTitleSnapshot requestedAt')
+      .lean();
+
+    const cancelledIds: string[] = [];
+
+    for (const loan of pendingLoans) {
+      const deadlineISO = addWorkingDays(
+        new Date(loan.requestedAt),
+        2,
+        holidayDates
+      );
+      if (refISO <= deadlineISO) continue;
+
+      const updated = await LoanModel.findOneAndUpdate(
+        { _id: loan._id, status: 'PENDING_BORROW' },
+        {
+          $set: {
+            status: 'CANCELLED',
+            rejectReason: 'Tự động hủy do quá 2 ngày làm việc chưa được duyệt (BR-67)',
+          },
+          $inc: { version: 1 },
+        },
+        { new: true }
+      );
+      if (!updated) continue;
+
+      const idStr = String(loan._id);
+      cancelledIds.push(idStr);
+
+      await auditService.log({
+        actorId: null,
+        actorRole: 'SYSTEM',
+        action: 'LOAN_AUTO_CANCELLED',
+        targetType: 'Loan',
+        targetId: idStr,
+        reason: 'Quá 2 ngày làm việc chưa được Thủ thư duyệt (BR-67)',
+      });
+
+      await notificationService.notify(
+        String(loan.borrowerId),
+        'LOAN_AUTO_CANCELLED',
+        `Yêu cầu mượn sách "${loan.bookTitleSnapshot}" đã tự động hủy do quá 2 ngày làm việc chưa được duyệt.`,
+        'history'
+      );
+    }
+
+    return {
+      cancelledCount: cancelledIds.length,
+      cancelledIds,
+    };
   },
 };

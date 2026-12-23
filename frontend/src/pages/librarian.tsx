@@ -7,7 +7,14 @@ import { Badge, Button, Dialog, Empty, Field, Kpi, PAGE_SIZE, PageHeader, Pager,
 import { ExcelImportDialog } from '../components/ExcelImportDialog';
 import { useToast } from '../components/shell';
 import { fmtDate } from '../lib/date';
-import { cleanCatalogName, normalize, normalizeCatalogKey } from '../lib/text';
+import {
+  canonicalBookCodeKey,
+  cleanBookCode,
+  cleanCatalogName,
+  normalize,
+  normalizeCatalogKey,
+  validateBookCodeColumnMatch,
+} from '../lib/text';
 
 // ---------- Dashboard Thủ thư (SCR-20) ----------
 export function LibrarianDashboard() {
@@ -883,15 +890,21 @@ function BookForm({
     e.preventDefault();
     setFormErr(null);
     const er: Record<string, string> = {};
+    const cleanedCode = cleanBookCode(code);
     if (!column.trim()) er.column = 'Vui lòng nhập cột / kệ sách';
-    if (!code.trim()) {
+    if (!cleanedCode) {
       er.code = 'Vui lòng nhập mã sách';
     } else {
-      const lower = code.trim().toLowerCase();
+      const codeKey = canonicalBookCodeKey(cleanedCode);
       const dup = existingBooks.some(
-        (x) => x.id !== initial?.id && x.code.trim().toLowerCase() === lower
+        (x) => x.id !== initial?.id && canonicalBookCodeKey(x.code) === codeKey
       );
-      if (dup) er.code = 'Mã sách đã tồn tại, vui lòng nhập mã khác';
+      if (dup) {
+        er.code = 'Mã sách đã tồn tại (BR-44), vui lòng nhập mã khác';
+      } else if (column.trim()) {
+        const colErr = validateBookCodeColumnMatch(cleanedCode, column.trim());
+        if (colErr) er.code = colErr;
+      }
     }
     if (!title.trim()) er.title = 'Vui lòng nhập tên sách';
     if (!type.trim()) er.type = 'Vui lòng nhập loại sách';
@@ -905,7 +918,7 @@ function BookForm({
     setSaving(true);
     const r = await onSave({
       column: column.trim(),
-      code: code.trim(),
+      code: cleanedCode,
       title: title.trim(),
       type: type.trim(),
       total: Number(total),
